@@ -1,9 +1,14 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  reactStrictMode: false,
   allowedDevOrigins: ['127.0.0.1', 'localhost', '0.0.0.0'],
+  images: {
+    formats: ['image/avif', 'image/webp'],
+  },
   experimental: {
     agentUpgrade: 'security',
+    optimizePackageImports: ['lucide-react', 'recharts'],
   },
   async headers() {
     return [

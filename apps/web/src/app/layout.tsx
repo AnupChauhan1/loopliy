@@ -9,6 +9,7 @@ import { UiProviders } from "@/components/providers";
 import { AuthProvider } from "@/lib/auth-context";
 import { AuthenticatedLayout } from "@/components/layout/authenticated-layout";
 import { CelebrationProvider } from "@/lib/celebration-context";
+import { AbortErrorGuard } from "@/components/abort-error-guard";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -62,6 +63,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                   <AuthenticatedLayout>{children}</AuthenticatedLayout>
                   <IosInstallBanner />
                   <LooplySplashIntro />
+                  <AbortErrorGuard />
                 </CelebrationProvider>
               </UiProviders>
             </ReactQueryProvider>

@@ -1,7 +1,10 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import { CheckCircle2, Clapperboard, Globe, Palette, Search } from 'lucide-react';
+import { AnimatedNumber } from '@/components/ui/animated-number';
+import { AnimatedEmptyState } from '@/components/animated-empty-state';
 import { cn } from '@/lib/utils';
 
 const DONE = ['completed', 'approved'];
@@ -23,6 +26,62 @@ const KINDS: { key: DeliverableKind; label: string; plural: string; icon: any; c
   { key: 'website', label: 'Websites', plural: 'Website Count', icon: Globe, cls: 'from-violet-500/10 to-white', ring: 'text-violet-600 bg-violet-50 ring-violet-200' },
 ];
 
+/** Per-kind animated micro-illustration floated in the card corner. */
+function KindArt({ kind }: { kind: DeliverableKind }) {
+  if (kind === 'video') {
+    return (
+      <svg viewBox="0 0 72 48" className="h-14 w-20 opacity-80" fill="none" aria-hidden>
+        <rect x="4" y="8" width="64" height="34" rx="7" fill="#E0F2FE" stroke="#38BDF8" strokeWidth="1.5" />
+        <circle cx="36" cy="25" r="9" fill="#0EA5E9">
+          <animate attributeName="r" values="9;10;9" dur="2s" repeatCount="indefinite" />
+        </circle>
+        <path d="M34 20.5v9l7-4.5z" fill="white" />
+        <path d="M14 14 h10 M14 18 h14" stroke="#7DD3FC" strokeWidth="2" strokeLinecap="round" opacity="0.8" />
+      </svg>
+    );
+  }
+  if (kind === 'website') {
+    return (
+      <svg viewBox="0 0 72 48" className="h-14 w-20 opacity-80" fill="none" aria-hidden>
+        <rect x="6" y="8" width="60" height="34" rx="6" fill="#EDE9FE" stroke="#8B5CF6" strokeWidth="1.5" />
+        <path d="M6 15 h60" stroke="#8B5CF6" strokeWidth="1.5" />
+        <circle cx="12" cy="11.5" r="1.6" fill="#F43F5E" /><circle cx="17" cy="11.5" r="1.6" fill="#F59E0B" /><circle cx="22" cy="11.5" r="1.6" fill="#10B981" />
+        <rect x="11" y="20" width="22" height="4" rx="2" fill="#C4B5FD" />
+        <rect x="11" y="27" width="34" height="3" rx="1.5" fill="#DDD6FE" />
+        <rect x="11" y="33" width="18" height="4" rx="2" fill="#8B5CF6" opacity="0.8" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 72 48" className="h-14 w-20 opacity-80" fill="none" aria-hidden>
+      <motion.g animate={{ rotate: [0, 4, 0, -3, 0] }} transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }} style={{ transformOrigin: '36px 24px' }}>
+        <rect x="8" y="10" width="30" height="26" rx="5" fill="#FDF4FF" stroke="#D946EF" strokeWidth="1.5" transform="rotate(-6 23 23)" />
+        <rect x="30" y="12" width="32" height="26" rx="5" fill="#FAE8FF" stroke="#C026D3" strokeWidth="1.5" transform="rotate(5 46 25)" />
+        <circle cx="46" cy="22" r="5" fill="#E879F9" opacity="0.9" />
+        <path d="M38 30 h18 M40 34 h14" stroke="#F0ABFC" strokeWidth="2" strokeLinecap="round" />
+      </motion.g>
+    </svg>
+  );
+}
+
+/** Compact circular progress ring (% done). */
+function ProgressRing({ pct, size = 38, stroke = 4, color = '#10B981' }: { pct: number; size?: number; stroke?: number; color?: string }) {
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90">
+      <circle cx={size / 2} cy={size / 2} r={r} stroke="#E2E8F0" strokeWidth={stroke} fill="none" />
+      <motion.circle
+        cx={size / 2} cy={size / 2} r={r} stroke={color} strokeWidth={stroke} fill="none"
+        strokeLinecap="round" strokeDasharray={c}
+        initial={{ strokeDashoffset: c }}
+        animate={{ strokeDashoffset: c - (c * Math.min(100, Math.max(0, pct))) / 100 }}
+        transition={{ duration: 1, ease: [0.16, 1, 0.3, 1] }}
+      />
+    </svg>
+  );
+}
+
 function isDone(t: any) {
   return DONE.includes(t.status) || (t.creativeStage ?? 0) >= 4;
 }
@@ -32,7 +91,7 @@ function progressOf(t: any) {
 }
 
 /** Role-aware Production & Deliverable Zone — overall counts + optional project-wise breakdown. */
-export function DeliverableZone({
+function DeliverableZoneImpl({
   tasks,
   title = 'Production & Deliverable Zone',
   projectWise = false,
@@ -91,23 +150,47 @@ export function DeliverableZone({
     <div className="w-full min-w-0 space-y-4">
       <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{title}</p>
       <div className="grid w-full grid-cols-1 gap-4 md:grid-cols-3">
-        {KINDS.map((k) => {
+        {KINDS.map((k, i) => {
           const n = overall[k.key];
           const pct = n.total ? Math.round((n.done / n.total) * 100) : 0;
           return (
-            <div key={k.key} className={cn('rounded-2xl border border-slate-200 bg-gradient-to-br p-4 shadow-sm sm:p-5', k.cls)}>
-              <div className="flex items-center justify-between">
-                <span className={cn('flex h-9 w-9 items-center justify-center rounded-xl ring-1', k.ring)}>
-                  <k.icon className="h-4 w-4" />
+            <motion.div
+              key={k.key}
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.4, delay: i * 0.07, ease: [0.16, 1, 0.3, 1] }}
+              whileHover={{ y: -3 }}
+              className={cn('group relative overflow-hidden rounded-2xl border border-slate-200/80 bg-gradient-to-br p-4 shadow-sm backdrop-blur-sm transition-shadow hover:shadow-lg sm:p-5', k.cls)}
+            >
+              {/* ambient glow */}
+              <div className={cn('pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full bg-gradient-to-br to-transparent opacity-70 blur-2xl transition-opacity group-hover:opacity-100', k.ring.split(' ')[0].replace('text-', 'from-').replace('bg-', '').replace('ring-', '') + '/20')} />
+              <div className="relative flex items-start justify-between">
+                <span className={cn('flex h-10 w-10 items-center justify-center rounded-xl bg-white/80 ring-1 shadow-sm backdrop-blur', k.ring)}>
+                  <k.icon className="h-[18px] w-[18px]" />
                 </span>
-                <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{n.done}/{n.total} done</span>
+                <KindArt kind={k.key} />
               </div>
-              <p className="mt-3 text-2xl font-bold tabular-nums text-slate-900">{n.total}</p>
-              <p className="text-xs font-medium text-slate-500">{personal ? `My ${k.label.toLowerCase()}` : k.plural}</p>
-              <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-slate-200/70">
-                <div className="h-full rounded-full bg-emerald-500 transition-all duration-500" style={{ width: `${pct}%` }} />
+              <p className="relative mt-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">{personal ? `My ${k.label.toLowerCase()}` : k.plural}</p>
+              <div className="relative flex items-baseline gap-2">
+                <p className="text-3xl font-extrabold tabular-nums tracking-tight text-slate-900"><AnimatedNumber value={n.total} /></p>
+                <span className="text-[11px] font-semibold text-slate-400">{n.done}/{n.total} done</span>
               </div>
-            </div>
+              {/* animated progress + ring */}
+              <div className="relative mt-3 flex items-center gap-2.5">
+                <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-900/5">
+                  <motion.div
+                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-emerald-600"
+                    initial={{ width: 0 }}
+                    animate={{ width: `${pct}%` }}
+                    transition={{ duration: 1, delay: 0.3 + i * 0.1, ease: [0.16, 1, 0.3, 1] }}
+                  />
+                </div>
+                <div className="relative flex h-10 w-10 shrink-0 items-center justify-center" title={`${pct}% done`}>
+                  <ProgressRing pct={pct} size={40} stroke={4} />
+                  <span className="absolute text-[8px] font-extrabold tabular-nums text-slate-700">{pct}%</span>
+                </div>
+              </div>
+            </motion.div>
           );
         })}
       </div>
@@ -163,7 +246,7 @@ export function DeliverableZone({
                   </tr>
                 ))}
                 {!filteredProjects.length && (
-                  <tr><td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-400">No deliverable tasks found</td></tr>
+                  <tr><td colSpan={6} className="p-0"><AnimatedEmptyState title="No deliverable tasks found" hint="Tasks classified as Creative, Video or Website will appear here." /></td></tr>
                 )}
               </tbody>
             </table>
@@ -190,10 +273,12 @@ export function DeliverableZone({
                 </div>
               </div>
             ))}
-            {!filteredProjects.length && <p className="py-6 text-center text-sm text-slate-400">No deliverable tasks found</p>}
+            {!filteredProjects.length && <AnimatedEmptyState title="No deliverable tasks found" hint="Tasks classified as Creative, Video or Website will appear here." />}
           </div>
         </div>
       )}
     </div>
   );
 }
+
+export const DeliverableZone = memo(DeliverableZoneImpl);

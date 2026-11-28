@@ -7,6 +7,14 @@ import {
 import { db } from './firestore';
 import { auth } from './firebase';
 
+/** Firestore stream error handler — AbortError from aborted WebChannel
+ *  fetches on unmount/navigation is benign and must not bubble up. */
+function ignoreAbort(err: any) {
+  if (err?.name === 'AbortError' || /aborted/i.test(err?.message ?? '')) return;
+  // eslint-disable-next-line no-console
+  console.warn('[firestore]', err?.message ?? err);
+}
+
 export const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
@@ -87,33 +95,33 @@ export async function createMeetingRoom(opts: {
 export function watchActiveMeetingCount(cb: (n: number) => void): Unsubscribe {
   return onSnapshot(collection(db, 'meetings'), (snap) => {
     cb(snap.docs.filter((d) => d.data().status === 'active').length);
-  });
+  }, ignoreAbort);
 }
 
 export function watchMeeting(roomId: string, cb: (m: MeetingRoom | null) => void): Unsubscribe {
   return onSnapshot(doc(db, 'meetings', roomId), (snap) => {
     cb(snap.exists() ? ({ id: snap.id, ...snap.data() } as MeetingRoom) : null);
-  });
+  }, ignoreAbort);
 }
 
 export function watchParticipants(roomId: string, cb: (p: Participant[]) => void): Unsubscribe {
   return onSnapshot(collection(db, 'meetings', roomId, 'participants'), (snap) => {
     cb(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Participant)));
-  });
+  }, ignoreAbort);
 }
 
 export function watchMessages(roomId: string, cb: (m: ChatMessage[]) => void): Unsubscribe {
   const q = query(collection(db, 'meetings', roomId, 'messages'), orderBy('createdAt', 'asc'));
   return onSnapshot(q, (snap) => {
     cb(snap.docs.map((d) => ({ id: d.id, ...d.data() } as ChatMessage)));
-  });
+  }, ignoreAbort);
 }
 
 export function watchSignals(roomId: string, cb: (s: Signal[]) => void): Unsubscribe {
   const q = query(collection(db, 'meetings', roomId, 'signals'), orderBy('createdAt', 'asc'));
   return onSnapshot(q, (snap) => {
     cb(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Signal)));
-  });
+  }, ignoreAbort);
 }
 
 export async function joinParticipant(roomId: string, p: Omit<Participant, 'joinedAt'>) {
@@ -151,7 +159,11 @@ export async function endMeeting(roomId: string, startedAt?: number) {
 }
 
 export async function ensureMeetingDoc(roomId: string, fallback: Partial<MeetingRoom>) {
-  const snap = await getDoc(doc(db, 'meetings', roomId));
+  const snap = await getDoc(doc(db, 'meetings', roomId)).catch((err) => {
+    if (err?.name === 'AbortError' || /aborted/i.test(err?.message ?? '')) return null;
+    throw err;
+  });
+  if (!snap) return;
   if (!snap.exists()) {
     await setDoc(doc(db, 'meetings', roomId), {
       title: fallback.title ?? 'Client Meeting',

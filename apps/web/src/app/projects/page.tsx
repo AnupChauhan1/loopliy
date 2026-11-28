@@ -4,9 +4,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { Plus, Filter, Search, MoreHorizontal, Calendar, Users, TrendingUp, FolderKanban, X, Pencil, Trash2, Loader2, RefreshCw, ChevronDown, Check, Video } from 'lucide-react';
+import { Plus, Filter, Search, MoreHorizontal, Calendar, Users, TrendingUp, FolderKanban, X, Pencil, Trash2, Loader2, RefreshCw, ChevronDown, Check, Video, Layers } from 'lucide-react';
 import { initials } from '@/lib/format';
-import { ProjectDetailDrawer } from '@/components/project-detail-drawer';
+import dynamic from 'next/dynamic';
+import { AnimatePresence } from 'motion/react';
+import { ManagerProjectProgressWidget } from '@/components/manager-project-progress';
 import api from '@/lib/api-client';
 import { useToast, errorMessage } from '@/components/ui/toast';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -15,11 +17,20 @@ import { SMM_CYCLE_1, PROJECT_SERVICES, SmmTaskSpec, dueDateFor, fmtShortDate, t
 import { useAuth } from '@/lib/auth-context';
 import { isManager } from '@/lib/roles';
 import { fullName } from '@/lib/format';
+import { cn } from '@/lib/utils';
 import { SlimProgressBar, buildProjectStats } from '@/components/team-progress-overview';
 import { ProjectVelocityOverview } from '@/components/project-velocity-overview';
 import { DeliverableZone } from '@/components/deliverable-zone';
 import { BUCKETS, smartAutoAssignTask, candidateText } from '@/lib/autoAssign';
 import { createMeetingRoom } from '@/lib/meet';
+// Heavy sections lazy-load only when the page actually renders them
+const ProjectMetricDeck = dynamic(() => import('@/components/project-metric-deck').then((m) => m.ProjectMetricDeck), { ssr: false });
+const ProjectAnalytics = dynamic(() => import('@/components/project-analytics').then((m) => m.ProjectAnalytics), { ssr: false });
+const ContentCalendar = dynamic(() => import('@/components/content-calendar').then((m) => m.ContentCalendar), { ssr: false });
+const ProjectAllotment = dynamic(() => import('@/components/project-allotment').then((m) => m.ProjectAllotment), { ssr: false });
+const ProjectDetailDrawer = dynamic(() => import('@/components/project-detail-drawer').then((m) => m.ProjectDetailDrawer), { ssr: false });
+const MetricFullscreen = dynamic(() => import('@/components/project-metric-deck').then((m) => m.MetricFullscreen), { ssr: false });
+import { AnimatedEmptyState } from '@/components/animated-empty-state';
 
 const LEAD_ROLE_NAMES = ['Super Admin', 'Admin', 'Project Manager', 'HR Manager'];
 const NON_EMPLOYEE_ROLES = [...LEAD_ROLE_NAMES, 'Client'];
@@ -100,6 +111,7 @@ export default function ProjectsPage() {
   const [sectionFilter, setSectionFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [allotOpen, setAllotOpen] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [taskProject, setTaskProject] = useState<Project | null>(null);
@@ -155,7 +167,7 @@ export default function ProjectsPage() {
   const { data: usersData } = useQuery({
     queryKey: ['users'],
     queryFn: () => api.get('/users').then((r) => r.data),
-    enabled: showCreateModal || !!taskProject,
+    enabled: showCreateModal || !!taskProject || allotOpen,
   });
 
   const allUsers: any[] = usersData ?? [];
@@ -335,6 +347,41 @@ export default function ProjectsPage() {
     return map;
   }, [tasksData]);
 
+  // Data for the analytics → fullscreen task-view bridge
+  const allTasks = tasksData?.tasks ?? [];
+  const DONE_STATUSES = ['completed', 'approved'];
+  const metricClients = useMemo(() => {
+    const map = new Map<string, { name: string; projects: any[] }>();
+    for (const p of projects) {
+      const name = p.client?.name ?? 'No client';
+      if (!map.has(name)) map.set(name, { name, projects: [] });
+      map.get(name)!.projects.push(p);
+    }
+    return [...map.values()].sort((a, b) => b.projects.length - a.projects.length);
+  }, [projects]);
+  const metricActive = useMemo(() => allTasks.filter((t: any) => !DONE_STATUSES.includes(t.status) && t.status !== 'cancelled'), [allTasks]);
+  const metricDue = useMemo(() => allTasks.filter((t: any) => {
+    if (DONE_STATUSES.includes(t.status) || t.status === 'cancelled' || !t.deadline) return false;
+    return new Date(t.deadline).getTime() <= Date.now() + 7 * 86400000;
+  }).sort((a: any, b: any) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime()), [allTasks]);
+  const metricDone = useMemo(() => allTasks.filter((t: any) => DONE_STATUSES.includes(t.status)), [allTasks]);
+  const [taskView, setTaskView] = useState<null | 'active' | 'due' | 'done'>(null);
+
+  // Team-lead summaries: group each project's tasks under its manager/lead
+  const managerSummaries = useMemo(() => {
+    const userById = new Map((allUsers ?? []).map((u: any) => [u.id, u]));
+    const map = new Map<string, { id: string; name: string; user?: any; tasks: any[] }>();
+    for (const p of projects) {
+      const mid = p.managerId ?? p.manager?.id ?? p.leadId ?? p.ownerId;
+      const mu = mid ? userById.get(mid) : null;
+      const name = mu ? `${mu.firstName ?? ''} ${mu.lastName ?? ''}`.trim() : p.manager?.name ?? p.name ?? 'Team Lead';
+      const key = mid ?? `proj-${p.id}`;
+      if (!map.has(key)) map.set(key, { id: key, name, user: mu, tasks: [] });
+      map.get(key)!.tasks.push(...(tasksByProject.get(p.id) ?? []));
+    }
+    return [...map.values()].filter((m) => m.tasks.length > 0);
+  }, [projects, tasksByProject, allUsers]);
+
   const getStatusColor = (status: string) => {
     const colors: Record<string, string> = {
       planning: 'bg-gray-100 text-gray-700 border-gray-200',
@@ -388,14 +435,47 @@ export default function ProjectsPage() {
           <h1 className="text-2xl font-semibold text-gray-900">Projects</h1>
           <p className="text-sm text-gray-500 mt-1">Manage and track your projects</p>
         </div>
-        <Button
-          className="w-full shrink-0 justify-center whitespace-nowrap bg-brand-600 px-3.5 py-2 text-xs text-white shadow-sm hover:bg-brand-700 sm:w-auto sm:text-sm"
-          onClick={() => setShowCreateModal(true)}
-        >
-          <Plus className="mr-2 h-4 w-4" />
-          New Project
-        </Button>
+        <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row">
+          <Button
+            variant="outline"
+            className="w-full justify-center whitespace-nowrap border-emerald-200 bg-emerald-50/60 px-3.5 py-2 text-xs font-bold text-emerald-700 shadow-sm hover:bg-emerald-50 sm:w-auto sm:text-sm"
+            onClick={() => setAllotOpen(true)}
+          >
+            <Layers className="mr-2 h-4 w-4" />
+            Project Allotment
+          </Button>
+          <Button
+            className="w-full justify-center whitespace-nowrap bg-brand-600 px-3.5 py-2 text-xs text-white shadow-sm hover:bg-brand-700 sm:w-auto sm:text-sm"
+            onClick={() => setShowCreateModal(true)}
+          >
+            <Plus className="mr-2 h-4 w-4" />
+            New Project
+          </Button>
+        </div>
       </div>
+
+      {/* Top metric tabs — click any card for a fullscreen filtered view */}
+      <ProjectMetricDeck projects={projects} tasks={tasksData?.tasks ?? []} />
+
+      {/* Visual analytics: weekly trend + completion donut */}
+      <ProjectAnalytics
+        tasks={allTasks}
+        onStatusClick={(s) => setTaskView(s === 'overdue' ? 'due' : s === 'done' ? 'done' : 'active')}
+      />
+
+      {/* Team Lead progress — crowned manager widgets per project manager */}
+      {managerSummaries.length > 0 && (
+        <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-4 shadow-sm backdrop-blur-sm">
+          <p className="mb-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">Team Lead Progress</p>
+          <div className="flex gap-4 overflow-x-auto pb-1">
+            {managerSummaries.map((m) => (
+              <div key={m.id} className="w-56 shrink-0">
+                <ManagerProjectProgressWidget tasks={m.tasks} manager={m.user} label={m.name} />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <Card className="border-gray-200 shadow-sm">
         <CardContent className="p-4">
@@ -437,6 +517,18 @@ export default function ProjectsPage() {
                 ))}
               </select>
             </div>
+            {(searchQuery || filter !== 'all' || sectionFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => { setSearchQuery(''); setFilter('all'); setSectionFilter('all'); }}
+                className="flex h-9 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100"
+              >
+                <span className="rounded-full bg-emerald-600 px-1.5 py-px text-[10px] font-extrabold text-white">
+                  {[searchQuery, filter !== 'all', sectionFilter !== 'all'].filter(Boolean).length}
+                </span>
+                Active filters · Clear
+              </button>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -447,20 +539,24 @@ export default function ProjectsPage() {
       {/* Live production deliverable counts across all project tasks */}
       <DeliverableZone tasks={tasksData?.tasks ?? [...tasksByProject.values()].flat()} projectWise />
 
+      {/* Content Calendar & Social Posting Tracker */}
+      <div id="content-calendar">
+        <ContentCalendar projects={projects} tasks={tasksData?.tasks ?? []} />
+      </div>
+
       {isLoading ? (
         <div className="flex items-center justify-center py-12">
           <div className="text-gray-500">Loading projects...</div>
         </div>
       ) : filteredProjects.length === 0 ? (
         <Card className="border-gray-200 shadow-sm">
-          <CardContent className="flex flex-col items-center justify-center py-12">
-            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-gray-100 mb-4">
-              <FolderKanban className="h-8 w-8 text-gray-400" />
-            </div>
-            <p className="text-gray-500">No projects found</p>
-            <Button variant="outline" className="mt-4" onClick={() => setShowCreateModal(true)}>
-              Create your first project
-            </Button>
+          <CardContent className="p-0">
+            <AnimatedEmptyState
+              title="No projects found"
+              hint={searchQuery || filter !== 'all' || sectionFilter !== 'all' ? 'Try clearing your filters to see more projects.' : 'Create your first project to start tracking deliverables.'}
+              actionLabel="Create Your First Project"
+              onAction={() => setShowCreateModal(true)}
+            />
           </CardContent>
         </Card>
       ) : (
@@ -479,227 +575,231 @@ export default function ProjectsPage() {
               onClick={() => setTaskProject(project)}
               className="card-premium cursor-pointer transition-shadow hover:shadow-xl"
             >
-              <CardContent className="p-6">
-                <div className="flex items-start justify-between mb-4">
-                  <div className="flex-1 min-w-0">
-                    <h3 className="text-lg font-semibold text-gray-900 truncate">{project.name}</h3>
-                    {project.description && (
-                      <p className="text-sm text-gray-500 mt-1 line-clamp-2">{project.description}</p>
-                    )}
-                  </div>
-                  <div onClick={(e) => e.stopPropagation()}>
-                  <DropdownMenu
-                    trigger={
-                      <Button variant="ghost" size="icon" className="h-8 w-8 flex-shrink-0 ml-2">
-                        <MoreHorizontal className="h-4 w-4" />
-                      </Button>
-                    }
-                  >
-                    {project.projectType === 'recurring' && (
-                      <DropdownMenuItem onClick={() => generateCycleMutation.mutate(project.id)}>
-                        <RefreshCw className="h-4 w-4 mr-2 inline" />
-                        Generate Next Cycle{(project.currentCycle ?? 1) > 1 ? ` (Cycle ${project.currentCycle})` : ''}
-                      </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem onClick={() => handleEditProject(project)}>
-                      <Pencil className="h-4 w-4 mr-2 inline" />
-                      Edit
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => handleDeleteProject(project.id)} danger>
-                      <Trash2 className="h-4 w-4 mr-2 inline" />
-                      Delete
-                    </DropdownMenuItem>
-                  </DropdownMenu>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 mb-4 flex-wrap">
-                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${getStatusColor(project.status)}`}>
-                    {project.status.replace('_', ' ')}
-                  </span>
-                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${getPriorityColor(project.priority)}`}>
-                    {project.priority}
-                  </span>
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border bg-gray-100 text-gray-700 border-gray-200">
-                    {SECTIONS.find(s => s.value === project.section)?.label || project.section}
-                  </span>
-                  {project.projectType === 'recurring' && (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border bg-brand-50 text-brand-700 border-brand-200">
-                      🔁 Cycle {project.currentCycle ?? 1}
-                    </span>
-                  )}
-                  {project.service && (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border bg-gray-50 text-gray-600 border-gray-200">
-                      {PROJECT_SERVICES.find(s => s.value === project.service)?.label ?? project.service}
-                    </span>
-                  )}
-                </div>
-
+              <CardContent className="p-0">
+                {/* health accent strip */}
                 {(() => {
                   const stat = projectStats.get(project.id);
                   const pct = stat?.progress ?? project.progress ?? 0;
-                  const done = stat?.done ?? 0;
-                  const total = stat?.total ?? project._count?.tasks ?? 0;
                   const isDone = project.status === 'completed' || pct >= 100;
                   const isLate = !isDone && project.deadline && new Date(project.deadline) < new Date();
-                  const badge = isDone
-                    ? { label: 'Completed', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
-                    : isLate
-                      ? { label: 'Overdue', cls: 'bg-rose-50 text-rose-700 border-rose-200' }
-                      : { label: 'On Track', cls: 'bg-slate-50 text-slate-600 border-slate-200' };
                   return (
-                    <div className="space-y-3 mb-4">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 text-gray-600">
-                          <TrendingUp className="h-4 w-4" />
-                          <span>Progress</span>
-                        </div>
-                        <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
-                          {badge.label}
-                        </span>
-                      </div>
-                      <SlimProgressBar percent={pct} done={done} total={total} />
-                    </div>
+                    <div className={cn('h-1.5 w-full rounded-t-[inherit]', isDone ? 'bg-gradient-to-r from-slate-300 to-slate-400' : isLate ? 'bg-gradient-to-r from-rose-400 to-orange-400' : 'bg-gradient-to-r from-emerald-400 via-teal-400 to-indigo-400')} />
                   );
                 })()}
+                <div className="p-5">
+                  {/* title + meta + quick actions */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h3 className="truncate text-[15px] font-extrabold tracking-tight text-slate-900">{project.name}</h3>
+                        <span className={cn('h-2 w-2 shrink-0 rounded-full', project.status === 'active' ? 'bg-emerald-500' : project.status === 'completed' ? 'bg-slate-400' : 'bg-amber-500')} />
+                      </div>
+                      <p className="mt-0.5 truncate text-[10.5px] font-semibold text-slate-400">
+                        {SECTIONS.find(s => s.value === project.section)?.label || project.section}
+                        {project.service ? ` • ${PROJECT_SERVICES.find(s => s.value === project.service)?.label ?? project.service}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        title="Content Calendar"
+                        onClick={() => document.getElementById('content-calendar')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                        className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-emerald-600"
+                      >
+                        <Calendar className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Start HD video meeting"
+                        disabled={meetStartingId === project.id}
+                        onClick={async () => {
+                          setMeetStartingId(project.id);
+                          try {
+                            const id = await createMeetingRoom({
+                              title: `${project.name} — Client Meeting`,
+                              projectId: project.id,
+                              projectName: project.name,
+                              clientId: project.client?.id,
+                              clientName: project.client?.name,
+                              hostName: user ? fullName(user) || user.email : 'Host',
+                            });
+                            router.push(`/meet/${id}`);
+                          } catch {
+                            setMeetStartingId(null);
+                            toast?.error?.('Could not start meeting');
+                          }
+                        }}
+                        className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-emerald-600 disabled:opacity-50"
+                      >
+                        {meetStartingId === project.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Video className="h-4 w-4" />}
+                      </button>
+                      <DropdownMenu
+                        trigger={
+                          <Button variant="ghost" size="icon" className="h-7 w-7">
+                            <MoreHorizontal className="h-4 w-4" />
+                          </Button>
+                        }
+                      >
+                        {project.projectType === 'recurring' && (
+                          <DropdownMenuItem onClick={() => generateCycleMutation.mutate(project.id)}>
+                            <RefreshCw className="h-4 w-4 mr-2 inline" />
+                            Generate Next Cycle{(project.currentCycle ?? 1) > 1 ? ` (Cycle ${project.currentCycle})` : ''}
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem onClick={() => handleEditProject(project)}>
+                          <Pencil className="h-4 w-4 mr-2 inline" />
+                          Edit
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => handleDeleteProject(project.id)} danger>
+                          <Trash2 className="h-4 w-4 mr-2 inline" />
+                          Delete
+                        </DropdownMenuItem>
+                      </DropdownMenu>
+                    </div>
+                  </div>
 
-                {/* Live tasks preview */}
-                {cardTasks.length > 0 && (
-                  <div className="mb-4 rounded-xl border border-slate-100 bg-slate-50/60 p-2.5">
-                    <p className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wide text-gray-400">Project Tasks</p>
-                    <div className="space-y-1">
-                      {previewTasks.map((t: any) => {
-                        const pill = taskPillOf(t.status);
-                        const assignees: any[] = t.assignees ?? [];
-                        const first = assignees[0]?.user;
-                        const extra = assignees.length - 1;
-                        const role = first?.employeeProfile?.designation ?? first?.roles?.[0]?.role?.name;
-                        const tooltip = assignees.map((a: any) => fullName(a.user)).join(', ');
-                        return (
-                          <div key={t.id} className="flex items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-white/70">
-                            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TASK_DOT[t.status] ?? 'bg-slate-300'}`} />
-                            <span className="min-w-0 flex-1 truncate text-xs font-medium text-slate-700">{t.title}</span>
-                            {first ? (
-                              <span
-                                title={`${tooltip}${role ? ` • ${role}` : ''}`}
-                                className="inline-flex max-w-[120px] shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-700 ring-1 ring-emerald-200"
-                              >
-                                <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-200/70 text-[7px] font-bold">
+                  {/* cycle + priority pill */}
+                  <div className="mt-2 flex items-center gap-1.5">
+                    {project.projectType === 'recurring' && (
+                      <span className="rounded-full bg-brand-50 px-2 py-0.5 text-[9.5px] font-extrabold text-brand-700 ring-1 ring-brand-200">Cycle {project.currentCycle ?? 1}</span>
+                    )}
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[9.5px] font-extrabold capitalize text-slate-500 ring-1 ring-slate-200">{project.priority} Priority</span>
+                  </div>
+
+                  {/* ring + deliverable counters + segmented bar */}
+                  {(() => {
+                    const stat = projectStats.get(project.id);
+                    const pct = Math.round(Math.max(0, Math.min(100, stat?.progress ?? project.progress ?? 0)));
+                    const total = stat?.total ?? project._count?.tasks ?? cardTasks.length;
+                    const isDone = project.status === 'completed' || pct >= 100;
+                    const isLate = !isDone && project.deadline && new Date(project.deadline) < new Date();
+                    const badge = isDone
+                      ? { label: 'Completed', cls: 'text-emerald-600 bg-emerald-50 ring-emerald-200' }
+                      : isLate
+                        ? { label: 'Overdue', cls: 'text-rose-600 bg-rose-50 ring-rose-200' }
+                        : { label: 'On Track', cls: 'text-emerald-600 bg-emerald-50 ring-emerald-200' };
+                    const ringR = 17, ringC = 2 * Math.PI * ringR;
+                    const counters = [
+                      { label: 'Total', value: total, cls: 'text-slate-800' },
+                      { label: 'Done', value: doneCount, cls: 'text-emerald-600' },
+                      { label: 'Active', value: activeCount, cls: 'text-blue-600' },
+                      { label: 'To Do', value: todoCount, cls: 'text-slate-500' },
+                    ];
+                    const segTotal = Math.max(1, doneCount + activeCount + todoCount);
+                    return (
+                      <div className="mt-4">
+                        <div className="flex items-center gap-4">
+                          {/* radial ring */}
+                          <div className="relative h-12 w-12 shrink-0">
+                            <svg viewBox="0 0 44 44" className="h-full w-full -rotate-90">
+                              <circle cx="22" cy="22" r={ringR} fill="none" stroke="#eef2f7" strokeWidth="5" />
+                              <circle cx="22" cy="22" r={ringR} fill="none" stroke={isLate ? '#f43f5e' : '#10b981'} strokeWidth="5" strokeLinecap="round"
+                                strokeDasharray={ringC} strokeDashoffset={ringC * (1 - pct / 100)}
+                                style={{ filter: `drop-shadow(0 0 3px ${isLate ? '#f43f5e' : '#10b981'}66)`, transition: 'stroke-dashoffset .7s' }} />
+                            </svg>
+                            <span className="absolute inset-0 flex items-center justify-center text-[10px] font-extrabold tabular-nums text-slate-800">{pct}%</span>
+                          </div>
+                          {/* counters */}
+                          <div className="grid flex-1 grid-cols-4 gap-1.5">
+                            {counters.map((c) => (
+                              <div key={c.label} className="rounded-lg bg-slate-50 px-1 py-1.5 text-center ring-1 ring-slate-100">
+                                <p className={cn('text-sm font-extrabold tabular-nums leading-none', c.cls)}>{c.value}</p>
+                                <p className="mt-0.5 text-[8px] font-bold uppercase tracking-wide text-slate-400">{c.label}</p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                        {/* segmented progress bar */}
+                        <div className="mt-2.5 flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-slate-100">
+                          {[
+                            { n: doneCount, c: '#10b981' },
+                            { n: activeCount, c: '#3b82f6' },
+                            { n: todoCount, c: '#cbd5e1' },
+                          ].map((s, i) => (
+                            <div key={i} className="h-full rounded-full transition-all duration-700" style={{ width: `${(s.n / segTotal) * 100}%`, background: s.c, minWidth: s.n ? 4 : 0 }} />
+                          ))}
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between">
+                          <span className="text-[9.5px] font-semibold text-slate-400 tabular-nums">{doneCount} Done • {activeCount} Active • {todoCount} To Do</span>
+                          <span className={cn('rounded-full px-2 py-px text-[9px] font-extrabold ring-1', badge.cls)}>{badge.label}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* NEXT UP TASKS preview */}
+                  {cardTasks.length > 0 && (
+                    <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
+                      <p className="mb-1.5 px-1 text-[9.5px] font-extrabold uppercase tracking-wider text-slate-400">Next Up Tasks</p>
+                      <div className="space-y-0.5">
+                        {previewTasks.map((t: any) => {
+                          const pill = taskPillOf(t.status);
+                          const assignees: any[] = t.assignees ?? [];
+                          const first = assignees[0]?.user;
+                          const extra = assignees.length - 1;
+                          const role = first?.employeeProfile?.designation ?? first?.roles?.[0]?.role?.name;
+                          const tooltip = assignees.map((a: any) => fullName(a.user)).join(', ');
+                          return (
+                            <div key={t.id} className="flex items-center gap-2 rounded-lg px-1.5 py-1 transition hover:bg-white">
+                              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${TASK_DOT[t.status] ?? 'bg-slate-300'}`} />
+                              <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-slate-700">{t.title}</span>
+                              {first ? (
+                                <span
+                                  title={`${fullName(first)}${role ? ` • ${role}` : ''}${extra > 0 ? ` +${extra}` : ''}`}
+                                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 text-[7px] font-extrabold text-white ring-2 ring-white"
+                                >
                                   {initials(first.firstName, first.lastName)}
                                 </span>
-                                <span className="truncate">{first.firstName}{role ? ` (${role})` : ''}{extra > 0 ? ` +${extra}` : ''}</span>
-                              </span>
-                            ) : (
-                              <span className="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-[9px] font-semibold text-slate-400 ring-1 ring-slate-200">Unassigned</span>
-                            )}
-                            <span className={`hidden shrink-0 rounded-full px-1.5 py-px text-[9px] font-semibold sm:inline ${pill.cls}`}>{pill.label}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
-                      <span className="text-[10px] text-slate-400 tabular-nums">
-                        {doneCount} Done • {activeCount} Active • {todoCount} To Do
-                      </span>
-                      <span className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={meetStartingId === project.id}
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            setMeetStartingId(project.id);
-                            try {
-                              const id = await createMeetingRoom({
-                                title: `${project.name} — Client Meeting`,
-                                projectId: project.id,
-                                projectName: project.name,
-                                clientId: project.client?.id,
-                                clientName: project.client?.name,
-                                hostName: user ? fullName(user) || user.email : 'Host',
-                              });
-                              router.push(`/meet/${id}`);
-                            } catch {
-                              setMeetStartingId(null);
-                              toast?.error?.('Could not start meeting');
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[9px] font-bold text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-100 disabled:opacity-60"
-                          title="Start HD video meeting with client"
-                        >
-                          {meetStartingId === project.id ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Video className="h-2.5 w-2.5" />}
-                          Meet
-                        </button>
-                        {unassignedPreview > 0 && currentUserIsManager && (
-                          <button
-                            type="button"
-                            disabled={smartAssignMutation.isPending}
-                            onClick={(e) => { e.stopPropagation(); smartAssignMutation.mutate(project.id); }}
-                            className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 text-[9px] font-bold text-violet-700 ring-1 ring-violet-200 hover:bg-violet-100 disabled:opacity-60"
-                            title="Assign all project tasks by role"
-                          >
-                            ✨ Smart Assign
-                          </button>
-                        )}
-                        {remainingTasks > 0 && (
-                          <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); setTaskProject(project); }}
-                            className="text-[10px] font-semibold text-emerald-700 hover:text-emerald-800 hover:underline"
-                          >
-                            + {remainingTasks} more tasks
-                          </button>
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                <div className="space-y-2 pt-4 border-t border-gray-200">
-                  {project.deadline && (
-                    <div className="flex items-center justify-between text-sm">
-                      <div className="flex items-center gap-2 text-gray-600">
-                        <Calendar className="h-4 w-4" />
-                        <span>Deadline</span>
-                      </div>
-                      <span className="font-medium text-gray-900">
-                        {new Date(project.deadline).toLocaleDateString()}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between text-sm">
-                    <div className="flex items-center gap-2 text-gray-600">
-                      <Users className="h-4 w-4" />
-                      <span>Team</span>
-                    </div>
-                    <span className="flex min-w-0 items-center gap-2 font-medium text-gray-900">
-                      <span className="flex shrink-0 -space-x-1.5">
-                        {(project.members ?? []).slice(0, 4).map((m: any) => {
-                          const u = m.user;
-                          return (
-                            <span
-                              key={u.id}
-                              title={fullName(u)}
-                              className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-100 text-[8px] font-bold text-emerald-700 ring-2 ring-white"
-                            >
-                              {initials(u.firstName, u.lastName)}
-                            </span>
+                              ) : (
+                                <span className="h-5 w-5 shrink-0 rounded-full bg-slate-200 ring-2 ring-white" title="Unassigned" />
+                              )}
+                              <span className={`hidden shrink-0 rounded-full px-1.5 py-px text-[8.5px] font-bold sm:inline ${pill.cls}`}>{pill.label}</span>
+                            </div>
                           );
                         })}
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-slate-200/60 px-1 pt-1.5">
+                        <span className="text-[10px] font-semibold text-slate-400">
+                          {remainingTasks > 0 ? `+ ${remainingTasks} more tasks` : `${cardTasks.length} task${cardTasks.length === 1 ? '' : 's'}`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); document.getElementById('content-calendar')?.scrollIntoView({ behavior: 'smooth' }); }}
+                          className="text-[10px] font-bold text-emerald-600 hover:text-emerald-700 hover:underline"
+                        >
+                          Content Calendar →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* footer: due + team + CTA */}
+                  <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      {project.deadline ? (
+                        <span className="flex items-center gap-1.5 font-semibold text-slate-500">
+                          <Calendar className="h-3.5 w-3.5 text-slate-400" /> Due {fmtShortDate(new Date(project.deadline))}
+                        </span>
+                      ) : <span />}
+                      <span className="flex items-center gap-1.5">
+                        <span className="flex -space-x-1.5">
+                          {(project.members ?? []).slice(0, 4).map((m: any) => (
+                            <span key={m.user.id} title={fullName(m.user)} className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-100 text-[7px] font-extrabold text-emerald-700 ring-2 ring-white">
+                              {initials(m.user.firstName, m.user.lastName)}
+                            </span>
+                          ))}
+                        </span>
+                        {(project.members?.length ?? 0) > 4 && <span className="rounded-full bg-slate-100 px-1.5 py-px text-[9px] font-extrabold text-slate-500 ring-1 ring-slate-200">+{project.members.length - 4}</span>}
                       </span>
-                      <span className="truncate text-xs text-gray-600">
-                        {(project.members ?? []).slice(0, 2).map((m: any) => m.user?.firstName).filter(Boolean).join(', ')}
-                        {(project.members?.length ?? 0) > 2 ? ` +${(project.members?.length ?? 0) - 2}` : ''}
-                        {' '}• {project.members?.length || 0} members
-                      </span>
-                    </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); setTaskProject(project); }}
+                      className="block w-full rounded-xl bg-slate-900 py-2.5 text-center text-[11.5px] font-extrabold text-white shadow-sm transition hover:bg-slate-800"
+                    >
+                      View Project Workspace ({project._count?.tasks ?? cardTasks.length} Tasks) →
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => { e.stopPropagation(); setTaskProject(project); }}
-                    className="block w-full text-center text-xs font-medium text-brand-600 hover:text-brand-700 pt-1"
-                  >
-                    View project tasks ({project._count?.tasks ?? cardTasks.length}) →
-                  </button>
                 </div>
               </CardContent>
             </Card>
@@ -1277,6 +1377,34 @@ export default function ProjectsPage() {
           </Card>
         </div>
       )}
+
+      {/* Analytics status → fullscreen task view */}
+      <AnimatePresence>
+        {taskView && (
+          <MetricFullscreen
+            kind={taskView}
+            clients={metricClients}
+            projects={projects}
+            activeTasks={metricActive}
+            dueTasks={metricDue}
+            doneTasks={metricDone}
+            onClose={() => setTaskView(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Project Allotment drawer — templates, team assignment, calendar sync */}
+      <ProjectAllotment
+        open={allotOpen}
+        onClose={() => setAllotOpen(false)}
+        users={allUsers}
+        projects={projects}
+        tasks={tasksData?.tasks ?? []}
+        onChanged={() => {
+          queryClient.invalidateQueries({ queryKey: ['projects'] });
+          queryClient.invalidateQueries({ queryKey: ['tasks'] });
+        }}
+      />
     </div>
   );
 }

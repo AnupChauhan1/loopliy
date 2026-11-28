@@ -8,6 +8,7 @@ import api from '@/lib/api-client';
 import { Card, CardContent } from '@/components/ui/card';
 import { StatusBadge, PriorityBadge } from '@/components/ui/badge';
 import { TaskActions } from '@/components/task-actions';
+import { EmployeeTaskProgressWidget } from '@/components/employee-task-progress';
 import { fmtDate, fullName, initials, isOverdue } from '@/lib/format';
 import { useAuth } from '@/lib/auth-context';
 import { isManager } from '@/lib/roles';
@@ -138,6 +139,9 @@ export default function IndividualTasksPage() {
                     </span>
                   ))}
                   {(task.assignees ?? []).length === 0 && <span className="text-xs text-gray-400">Unassigned</span>}
+                </div>
+                <div className="mt-3">
+                  <EmployeeTaskProgressWidget task={task} />
                 </div>
                 <div className="mt-3">
                   <TaskActions task={task} />

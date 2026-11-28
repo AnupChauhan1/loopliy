@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ResponsiveContainer, ComposedChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
+import { ResponsiveContainer, ComposedChart, Area, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine } from 'recharts';
 import api from '@/lib/api-client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { fullName, initials } from '@/lib/format';
@@ -42,9 +42,12 @@ export interface ProjectStat {
   status: string;
   deadline?: string | null;
   startDate?: string | null;
+  section?: string | null;
+  service?: string | null;
   progress: number;
   done: number;
   total: number;
+  seg: { completed: number; in_progress: number; review: number; todo: number };
 }
 
 /** Completion stats per assignee: done = completed/approved, total = non-cancelled tasks. */
@@ -74,29 +77,74 @@ export function buildEmployeeStats(tasks: any[]): EmployeeStat[] {
   return rows.sort((a, b) => b.pct - a.pct || b.total - a.total);
 }
 
-/** Per-project done/total counts plus the backend's auto-calculated progress. */
+/** Per-project done/total/stage counts plus the backend's auto-calculated progress. */
 export function buildProjectStats(tasks: any[], projects: any[]): ProjectStat[] {
-  const counts = new Map<string, { done: number; total: number }>();
-  for (const t of tasks ?? []) {
-    if (!t.projectId || t.status === 'cancelled') continue;
-    if (!counts.has(t.projectId)) counts.set(t.projectId, { done: 0, total: 0 });
-    const c = counts.get(t.projectId)!;
+  const nameToId = new Map((projects ?? []).map((p: any) => [(p.name ?? '').toLowerCase(), p.id]));
+  const counts = new Map<string, { done: number; total: number; seg: ProjectStat['seg']; ids: Set<string> }>();
+  const emptySeg = () => ({ completed: 0, in_progress: 0, review: 0, todo: 0 });
+  const bucket = (pid: string) => {
+    if (!counts.has(pid)) counts.set(pid, { done: 0, total: 0, seg: emptySeg(), ids: new Set() });
+    return counts.get(pid)!;
+  };
+  const taskPid = (t: any): string | null => {
+    if (t.projectId) return t.projectId;
+    if (t.project && typeof t.project === 'object') {
+      if (t.project.id) return t.project.id;
+      const nm = (t.project.name ?? '').toLowerCase();
+      if (nm && nameToId.has(nm)) return nameToId.get(nm)!;
+    }
+    if (typeof t.project === 'string' && t.project) {
+      const nm = t.project.toLowerCase();
+      if (nameToId.has(nm)) return nameToId.get(nm)!;
+    }
+    return null;
+  };
+  const addTask = (pid: string, t: any) => {
+    const c = bucket(pid);
+    if (c.ids.has(t.id)) return;
+    c.ids.add(t.id);
     c.total++;
-    if (DONE_STATUSES.includes(t.status)) c.done++;
+    if (DONE_STATUSES.includes(t.status)) {
+      c.done++;
+      c.seg.completed++;
+    } else if (['in_review', 'client_review', 'changes_requested'].includes(t.status)) {
+      c.seg.review++;
+    } else if (t.status === 'in_progress') {
+      c.seg.in_progress++;
+    } else {
+      c.seg.todo++;
+    }
+  };
+  for (const t of tasks ?? []) {
+    if (t.status === 'cancelled') continue;
+    const pid = taskPid(t);
+    if (pid) addTask(pid, t);
+  }
+  // Fallback: tasks nested inside the project object itself
+  const byId = new Map((tasks ?? []).map((t: any) => [t.id, t]));
+  for (const p of projects ?? []) {
+    if (!Array.isArray(p.tasks)) continue;
+    for (const tid of p.tasks) {
+      const t = typeof tid === 'string' ? byId.get(tid) : tid;
+      if (t && t.status !== 'cancelled') addTask(p.id, t);
+    }
   }
   return (projects ?? [])
     .filter((p) => (counts.get(p.id)?.total ?? 0) > 0 || p.status === 'active')
     .map((p) => {
-      const c = counts.get(p.id) ?? { done: 0, total: 0 };
+      const c = counts.get(p.id) ?? { done: 0, total: 0, seg: emptySeg() };
       return {
         projectId: p.id,
         name: p.name,
         status: p.status,
         deadline: p.deadline,
         startDate: p.startDate,
+        section: p.section,
+        service: p.service,
         progress: p.progress ?? 0,
         done: c.done,
         total: c.total,
+        seg: c.seg,
       };
     })
     .sort((a, b) => b.progress - a.progress || b.total - a.total);
@@ -106,7 +154,8 @@ export function buildProjectStats(tasks: any[], projects: any[]): ProjectStat[] 
 function taskDay(t: any, startByProject: Map<string, number>): number {
   const clamp = (d: number) => Math.min(DAY_COUNT, Math.max(1, Math.round(d)));
   if (typeof t.dayOffset === 'number' && t.dayOffset > 0) return clamp(t.dayOffset);
-  const start = t.projectId ? startByProject.get(t.projectId) : undefined;
+  const pid = t.projectId ?? t.project?.id;
+  const start = pid ? startByProject.get(pid) : undefined;
   if (t.deadline && start) {
     const diff = Math.floor((new Date(t.deadline).getTime() - start) / 86_400_000) + 1;
     if (diff >= 1 && diff <= DAY_COUNT * 2) return clamp(diff);
@@ -121,12 +170,14 @@ export interface DayPoint {
   pct: number;
   done: number;
   total: number;
+  dayTasks: number;
+  deliverables: number;
 }
 
 /** 24-day series: planned target ramp + cumulative actual auto-progress for a scope. */
 export function buildDaySeries(tasks: any[], projectId: string | null, startByProject: Map<string, number>): DayPoint[] {
   const scoped = (tasks ?? []).filter(
-    (t) => t.status !== 'cancelled' && (projectId === null ? !!t.projectId : t.projectId === projectId),
+    (t) => t.status !== 'cancelled' && (projectId === null ? !!(t.projectId ?? t.project?.id) : (t.projectId ?? t.project?.id) === projectId),
   );
   const byDay = new Map<number, any[]>();
   for (const t of scoped) {
@@ -139,9 +190,12 @@ export function buildDaySeries(tasks: any[], projectId: string | null, startByPr
   let done = 0;
   let total = 0;
   for (let d = 1; d <= DAY_COUNT; d++) {
-    for (const t of byDay.get(d) ?? []) {
+    const dayTasksArr = byDay.get(d) ?? [];
+    let deliverables = 0;
+    for (const t of dayTasksArr) {
       weighted += taskProgress(t.status);
       total++;
+      deliverables++;
       if (DONE_STATUSES.includes(t.status)) done++;
     }
     points.push({
@@ -151,6 +205,8 @@ export function buildDaySeries(tasks: any[], projectId: string | null, startByPr
       pct: total ? Math.round(weighted / total) : 0,
       done,
       total,
+      dayTasks: dayTasksArr.length,
+      deliverables,
     });
   }
   return points;
@@ -186,27 +242,45 @@ function WaveTooltip({ active, payload, label, scopeName }: any) {
   const p = payload[0]?.payload as DayPoint | undefined;
   if (!p) return null;
   return (
-    <div className="rounded-xl border border-white/10 bg-gray-950/90 px-3.5 py-2.5 text-white shadow-2xl backdrop-blur-xl">
-      <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">{scopeName} · {label}</p>
-      <p className="mt-1 text-sm font-bold text-emerald-400 tabular-nums">{p.pct}% complete</p>
-      <p className="text-xs text-gray-300">{p.done}/{p.total} tasks done</p>
-      <p className="text-[11px] text-gray-500">Target {p.target}%</p>
+    <div className="min-w-[180px] rounded-xl border border-slate-200/80 bg-white/95 p-3.5 shadow-xl backdrop-blur-md">
+      <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">{scopeName} · {label}</p>
+      <div className="mt-2 space-y-1">
+        <p className="flex items-center justify-between text-[11px]">
+          <span className="flex items-center gap-1.5 font-semibold text-slate-500"><span className="h-2 w-2 rounded-full bg-emerald-500" />Actual Progress</span>
+          <b className="tabular-nums text-emerald-600">{p.pct}%</b>
+        </p>
+        <p className="flex items-center justify-between text-[11px]">
+          <span className="flex items-center gap-1.5 font-semibold text-slate-500"><span className="h-2 w-2 rounded-full bg-indigo-400" />Planned Pace</span>
+          <b className="tabular-nums text-indigo-500">{p.target}%</b>
+        </p>
+        <div className="my-1.5 border-t border-slate-100" />
+        <p className="flex items-center justify-between text-[10.5px] text-slate-500">
+          <span>✓ Tasks Completed</span><b className="tabular-nums text-slate-700">{p.done}</b>
+        </p>
+        <p className="flex items-center justify-between text-[10.5px] text-slate-500">
+          <span>📋 Deliverables Due</span><b className="tabular-nums text-slate-700">{p.deliverables}</b>
+        </p>
+      </div>
     </div>
   );
 }
 
-export function ProjectWaveChart({ data, scopeName }: { data: DayPoint[]; scopeName: string }) {
+export function ProjectWaveChart({ data, scopeName, todayDay }: { data: DayPoint[]; scopeName: string; todayDay?: number | null }) {
   return (
-    <div className="h-44 w-full min-w-0 sm:h-52">
+    <div className="h-44 w-full min-w-0 sm:h-56">
       <ResponsiveContainer width="100%" height="100%">
-        <ComposedChart data={data} margin={{ top: 10, right: 8, left: -14, bottom: 0 }}>
+        <ComposedChart data={data} margin={{ top: 10, right: 12, left: 0, bottom: 0 }} barCategoryGap="30%">
           <defs>
             <linearGradient id="proj-wave-fill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#10B981" stopOpacity={0.28} />
-              <stop offset="100%" stopColor="#10B981" stopOpacity={0} />
+              <stop offset="0%" stopColor="#10B981" stopOpacity={0.30} />
+              <stop offset="100%" stopColor="#10B981" stopOpacity={0.02} />
+            </linearGradient>
+            <linearGradient id="proj-bar-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#6366f1" stopOpacity={0.35} />
+              <stop offset="100%" stopColor="#6366f1" stopOpacity={0.08} />
             </linearGradient>
           </defs>
-          <CartesianGrid vertical={false} stroke="rgba(148,163,184,0.16)" strokeDasharray="4 6" />
+          <CartesianGrid vertical={false} stroke="rgba(148,163,184,0.14)" strokeDasharray="4 6" />
           <XAxis
             dataKey="label"
             tickLine={false}
@@ -220,33 +294,47 @@ export function ProjectWaveChart({ data, scopeName }: { data: DayPoint[]; scopeN
             ticks={[0, 25, 50, 75, 100]}
             tickLine={false}
             axisLine={false}
-            tick={{ fontSize: 11, fill: '#94A3B8' }}
-            width={36}
+            tick={{ fontSize: 10, fill: '#64748B' }}
+            width={44}
             unit="%"
           />
-          <Tooltip content={<WaveTooltip scopeName={scopeName} />} cursor={{ stroke: '#059669', strokeOpacity: 0.3, strokeDasharray: '4 4' }} />
+          <Tooltip content={<WaveTooltip scopeName={scopeName} />} cursor={{ fill: 'rgba(16,185,129,0.05)' }} />
+          {/* daily deliverable volume bars */}
+          <Bar dataKey="dayTasks" name="Tasks" fill="url(#proj-bar-fill)" radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false} />
+          {/* planned pace */}
           <Area
             type="monotone"
             dataKey="target"
-            stroke="#94A3B8"
+            stroke="#6366F1"
             strokeWidth={1.5}
             strokeDasharray="5 5"
+            strokeOpacity={0.7}
             fill="none"
             dot={false}
             isAnimationActive={false}
             legendType="none"
           />
+          {/* actual progress */}
           <Area
             type="monotone"
             dataKey="pct"
             stroke="#059669"
             strokeWidth={2.5}
             fill="url(#proj-wave-fill)"
-            dot={false}
-            activeDot={{ r: 5, strokeWidth: 2, stroke: '#fff', fill: '#059669' }}
+            dot={{ r: 2.5, fill: '#fff', stroke: '#059669', strokeWidth: 1.5 }}
+            activeDot={{ r: 5, strokeWidth: 2, stroke: '#fff', fill: '#059669', style: { filter: 'drop-shadow(0 0 4px rgba(5,150,105,0.7))' } }}
             animationDuration={600}
             animationEasing="ease-out"
           />
+          {todayDay != null && todayDay >= 1 && todayDay <= 24 && (
+            <ReferenceLine
+              x={`Day ${todayDay}`}
+              stroke="#f59e0b"
+              strokeDasharray="4 4"
+              strokeOpacity={0.8}
+              label={{ value: `Today (Day ${todayDay})`, position: 'insideTop', fontSize: 9, fill: '#d97706', fontWeight: 700 }}
+            />
+          )}
         </ComposedChart>
       </ResponsiveContainer>
     </div>
@@ -256,7 +344,7 @@ export function ProjectWaveChart({ data, scopeName }: { data: DayPoint[]; scopeN
 export const STATUS_SEGMENTS = [
   { key: 'completed', label: 'Completed', dot: 'bg-emerald-500', match: (s: string) => DONE_STATUSES.includes(s) },
   { key: 'in_progress', label: 'In Progress', dot: 'bg-sky-500', match: (s: string) => s === 'in_progress' || s === 'changes_requested' },
-  { key: 'in_review', label: 'In Review', dot: 'bg-amber-500', match: (s: string) => s === 'in_review' },
+  { key: 'in_review', label: 'Client Review', dot: 'bg-violet-500', match: (s: string) => s === 'in_review' || s === 'client_review' },
   { key: 'todo', label: 'To Do', dot: 'bg-slate-400', match: (s: string) => s === 'todo' || s === 'on_hold' },
 ] as const;
 

@@ -22,7 +22,10 @@ export default function MeetingsPage() {
     const q = query(collection(db, 'meetings'), orderBy('createdAt', 'desc'), limit(50));
     return onSnapshot(q, (snap) => {
       setMeetings(snap.docs.map((d) => ({ id: d.id, ...d.data() } as MeetingRoom)));
-    }, () => setMeetings([]));
+    }, (err: any) => {
+      // Aborted WebChannel streams on unmount are benign — keep last data.
+      if (err?.name !== 'AbortError' && !/aborted/i.test(err?.message ?? '')) setMeetings([]);
+    });
   }, []);
 
   const startInstant = async () => {

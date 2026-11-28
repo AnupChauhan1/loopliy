@@ -15,7 +15,7 @@ export function ReactQueryProvider({ children }: { children: React.ReactNode }) 
       new QueryClient({
         defaultOptions: {
           queries: {
-            staleTime: 60 * 1000, // 1 minute
+            staleTime: 5 * 60 * 1000, // 5 minutes — instant tab switches from cache, silent revalidate after
             retry: 1,
             refetchOnWindowFocus: false,
             // Live sync: tasks & notifications poll every 5s while the tab is visible

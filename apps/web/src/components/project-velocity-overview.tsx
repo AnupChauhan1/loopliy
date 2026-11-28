@@ -1,66 +1,199 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import { Card, CardContent } from '@/components/ui/card';
-import { Gauge } from 'lucide-react';
+import { Gauge, AlertTriangle } from 'lucide-react';
+import {
+  ResponsiveContainer, ComposedChart, Area, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
+} from 'recharts';
+import { cn } from '@/lib/utils';
+import { fullName, initials } from '@/lib/format';
 import {
   useProgressData,
   buildProjectStats,
-  buildDaySeries,
-  ProjectWaveChart,
-  STATUS_SEGMENTS,
   type ProjectStat,
 } from './team-progress-overview';
 
 const DONE_STATUSES = ['completed', 'approved'];
+const REVIEW_STATUSES = ['in_review', 'client_review', 'changes_requested'];
 
-/** Executive "Projects & Sprint Velocity Overview" analytics card for /projects. */
+const STAGE_TILES = [
+  { key: 'completed', label: 'Completed', color: '#10b981', tint: 'bg-emerald-50', text: 'text-emerald-600', match: (s: string) => DONE_STATUSES.includes(s) },
+  { key: 'in_progress', label: 'In Progress', color: '#3b82f6', tint: 'bg-sky-50', text: 'text-sky-600', match: (s: string) => s === 'in_progress' || s === 'changes_requested' },
+  { key: 'review', label: 'Client Review', color: '#8b5cf6', tint: 'bg-violet-50', text: 'text-violet-600', match: (s: string) => s === 'in_review' || s === 'client_review' },
+  { key: 'todo', label: 'To Do', color: '#64748b', tint: 'bg-slate-50', text: 'text-slate-500', match: (s: string) => s === 'todo' || s === 'on_hold' },
+] as const;
+
+function taskPid(t: any): string | null {
+  return t.projectId ?? (typeof t.project === 'object' ? t.project?.id : null) ?? null;
+}
+function stageOf(t: any): string {
+  if (DONE_STATUSES.includes(t.status)) return 'completed';
+  if (REVIEW_STATUSES.includes(t.status)) return 'review';
+  if (t.status === 'in_progress') return 'in_progress';
+  return 'todo';
+}
+const isOverdueT = (t: any) => !DONE_STATUSES.includes(t.status) && t.status !== 'cancelled' && t.deadline && new Date(t.deadline).getTime() < Date.now();
+
+function MiniGauge({ pct, late }: { pct: number; late?: boolean }) {
+  const r = 15.5, c = 2 * Math.PI * r;
+  const color = late ? '#f43f5e' : '#10b981';
+  return (
+    <div className="relative h-11 w-11 shrink-0">
+      <svg viewBox="0 0 36 36" className="h-full w-full -rotate-90">
+        <circle cx="18" cy="18" r={r} fill="none" stroke="#eef2f7" strokeWidth="4" />
+        <circle cx="18" cy="18" r={r} fill="none" stroke={color} strokeWidth="4" strokeLinecap="round"
+          strokeDasharray={c} strokeDashoffset={c * (1 - Math.min(100, pct) / 100)}
+          style={{ filter: `drop-shadow(0 0 3px ${color}66)`, transition: 'stroke-dashoffset .6s' }} />
+      </svg>
+      <span className="absolute inset-0 flex items-center justify-center text-[9px] font-extrabold tabular-nums text-slate-700">{pct}%</span>
+    </div>
+  );
+}
+
+/* ---------- weekly combo chart tooltip ---------- */
+function WeekTip({ active, payload, label }: any) {
+  if (!active || !payload?.length) return null;
+  const d = payload[0]?.payload;
+  if (!d) return null;
+  return (
+    <div className="min-w-[190px] rounded-xl border border-slate-200/80 bg-white/95 p-3.5 shadow-xl backdrop-blur-md">
+      <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">{d.date} {label}</p>
+      <div className="mt-2 space-y-1">
+        <p className="flex items-center justify-between text-[11px]">
+          <span className="flex items-center gap-1.5 font-semibold text-slate-500"><span className="h-2 w-2 rounded-full bg-emerald-500" />Completed</span>
+          <b className="tabular-nums text-emerald-600">{d.completed}</b>
+        </p>
+        <p className="flex items-center justify-between text-[11px]">
+          <span className="flex items-center gap-1.5 font-semibold text-slate-500"><span className="h-2 w-2 rounded-full bg-sky-500" />In Progress</span>
+          <b className="tabular-nums text-sky-600">{d.inProgress}</b>
+        </p>
+        <p className="flex items-center justify-between text-[11px]">
+          <span className="flex items-center gap-1.5 font-semibold text-slate-500"><span className="h-2 w-2 rounded-full bg-violet-500" />Pending</span>
+          <b className="tabular-nums text-violet-600">{d.pending}</b>
+        </p>
+        <div className="my-1.5 border-t border-slate-100" />
+        <p className="flex items-center justify-between text-[10.5px] text-slate-500">
+          <span>�️ Creatives</span><b className="tabular-nums text-slate-700">{d.creatives}</b>
+        </p>
+        <p className="flex items-center justify-between text-[10.5px] text-slate-500">
+          <span>🎥 Videos</span><b className="tabular-nums text-slate-700">{d.videos}</b>
+        </p>
+        <p className="flex items-center justify-between text-[10.5px] text-slate-500">
+          <span>📋 Tasks</span><b className="tabular-nums text-slate-700">{d.dayTotal}</b>
+        </p>
+        <p className="flex items-center justify-between text-[10.5px] text-slate-500">
+          <span>Momentum</span><b className="tabular-nums text-violet-600">{d.momentum}</b>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** Executive "Project Command & Deliverable Analytics" panel for /projects. */
 export function ProjectVelocityOverview() {
   const { tasks, projects } = useProgressData();
-  const [scope, setScope] = useState<string>('all');
+  const [projectScope, setProjectScope] = useState<string | null>(null);
+  const [stageScope, setStageScope] = useState<string | null>(null);
 
   const projectStats = useMemo(() => buildProjectStats(tasks, projects), [tasks, projects]);
-  const startByProject = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const p of projectStats) {
-      if (p.startDate) map.set(p.projectId, new Date(p.startDate).getTime());
-    }
-    return map;
-  }, [projectStats]);
 
-  const scopeProject = projectStats.find((p) => p.projectId === scope) ?? null;
-  const scopeName = scopeProject?.name ?? 'All Projects';
-  const scopePct = scopeProject
-    ? scopeProject.progress
-    : projectStats.length
-      ? Math.round(projectStats.reduce((s, p) => s + p.progress, 0) / projectStats.length)
-      : 0;
-  const waveData = useMemo(
-    () => buildDaySeries(tasks, scopeProject ? scopeProject.projectId : null, startByProject),
-    [tasks, scopeProject, startByProject],
-  );
+  // Scoped task list: selected project + selected stage
+  const scopedTasks = useMemo(() => {
+    return (tasks ?? []).filter((t: any) => {
+      if (t.status === 'cancelled') return false;
+      if (projectScope && taskPid(t) !== projectScope) return false;
+      if (stageScope && stageOf(t) !== stageScope) return false;
+      return true;
+    });
+  }, [tasks, projectScope, stageScope]);
 
   const avgProgress = projectStats.length
     ? Math.round(projectStats.reduce((s, p) => s + p.progress, 0) / projectStats.length)
     : 0;
 
-  const totals = useMemo(() => {
-    let done = 0;
-    let total = 0;
-    const seg = { completed: 0, in_progress: 0, in_review: 0, todo: 0 };
-    for (const t of tasks ?? []) {
-      if (t.status === 'cancelled') continue;
-      total++;
-      if (DONE_STATUSES.includes(t.status)) done++;
-      for (const s of STATUS_SEGMENTS) {
-        if (s.match(t.status)) {
-          seg[s.key as keyof typeof seg]++;
-          break;
-        }
-      }
+  /* ---------- Column 2: current week (Sun–Sat) deliverable velocity ---------- */
+  const weekData = useMemo(() => {
+    const days: { label: string; date: string; completed: number; scheduled: number; inProgress: number; pending: number; dayTotal: number; creatives: number; videos: number; momentum: number }[] = [];
+    const now = new Date(); now.setHours(0, 0, 0, 0);
+    // Sunday-start current week
+    const sunday = new Date(now); sunday.setDate(now.getDate() - now.getDay());
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(sunday); d.setDate(sunday.getDate() + i);
+      days.push({
+        label: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][i],
+        date: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+        completed: 0, scheduled: 0, inProgress: 0, pending: 0, dayTotal: 0, creatives: 0, videos: 0, momentum: 0,
+      });
     }
-    return { done, total, seg };
-  }, [tasks]);
+    const dayIdx = (t: any) => {
+      const raw = t.deadline ?? t.completedAt ?? t.createdAt;
+      if (!raw) return -1;
+      const diff = Math.floor((new Date(raw).setHours(0, 0, 0, 0) - sunday.getTime()) / 86400000);
+      return diff >= 0 && diff <= 6 ? diff : -1;
+    };
+    scopedTasks.forEach((t: any) => {
+      const i = dayIdx(t);
+      if (i < 0) return;
+      const isDone = DONE_STATUSES.includes(t.status);
+      const st = stageOf(t);
+      const txt = `${t.category ?? ''} ${t.title ?? ''} ${t.project?.name ?? ''}`;
+      const isCreative = /creative|design|graphic|banner|post|content/i.test(txt) && !/video|reel|youtube/i.test(txt);
+      const isVideo = /video|reel|youtube|edit/i.test(txt);
+      days[i].dayTotal++;
+      if (isDone) days[i].completed++;
+      else if (st === 'in_progress' || st === 'review') { days[i].scheduled++; days[i].inProgress++; }
+      else { days[i].scheduled++; days[i].pending++; }
+      if (isCreative) days[i].creatives++;
+      if (isVideo) days[i].videos++;
+    });
+    // momentum = cumulative scoped tasks scheduled/completed up to each day
+    let cum = 0;
+    return days.map((d) => {
+      cum += d.dayTotal;
+      return { ...d, momentum: cum };
+    });
+  }, [scopedTasks]);
+
+  const yMax = useMemo(() => {
+    let m = 5;
+    for (const d of weekData) m = Math.max(m, d.completed, d.scheduled, d.dayTotal, Math.ceil(d.momentum / 5) * 5);
+    return Math.ceil(m / 5) * 5;
+  }, [weekData]);
+  const yTicks = useMemo(() => {
+    const step = yMax > 25 ? 5 : yMax > 10 ? 5 : 5;
+    const t: number[] = [];
+    for (let v = 0; v <= yMax; v += step) t.push(v);
+    return t;
+  }, [yMax]);
+
+  /* ---------- Column 3: department workload pulse ---------- */
+  const deptStats = useMemo(() => {
+    const map = new Map<string, { name: string; total: number; done: number; overdue: number; owner?: any; tasks: any[] }>();
+    for (const t of scopedTasks) {
+      const name = t.department?.name ?? 'General';
+      if (!map.has(name)) map.set(name, { name, total: 0, done: 0, overdue: 0, tasks: [] });
+      const d = map.get(name)!;
+      d.total++;
+      if (DONE_STATUSES.includes(t.status)) d.done++;
+      if (isOverdueT(t)) d.overdue++;
+      d.tasks.push(t);
+      if (!d.owner && t.assignees?.[0]?.user) d.owner = t.assignees[0].user;
+    }
+    return [...map.values()]
+      .map((d) => ({ ...d, pct: d.total ? Math.round((d.done / d.total) * 100) : 0, sla: d.total ? Math.round(((d.total - d.overdue) / d.total) * 100) : 100 }))
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 6);
+  }, [scopedTasks]);
+
+  const slaPct = useMemo(() => {
+    const total = scopedTasks.length;
+    const overdue = scopedTasks.filter(isOverdueT).length;
+    return total ? Math.round(((total - overdue) / total) * 100) : 100;
+  }, [scopedTasks]);
+
+  const bottleneck = deptStats.reduce((worst, d) => (d.sla < (worst?.sla ?? 101) ? d : worst), deptStats[0] as any);
 
   if (!projectStats.length) return null;
 
@@ -69,9 +202,9 @@ export function ProjectVelocityOverview() {
       <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-5 sm:px-6">
         <div>
           <h3 className="flex items-center gap-2 text-base font-semibold text-gray-900">
-            <Gauge className="h-4 w-4 text-emerald-600" /> Projects &amp; Sprint Velocity Overview
+            <Gauge className="h-4 w-4 text-emerald-600" /> Project Command &amp; Deliverable Analytics
           </h3>
-          <p className="mt-0.5 text-[11px] text-gray-400">Real-time completion &amp; 24-day cycle trajectory</p>
+          <p className="mt-0.5 text-[11px] text-gray-400">Live-synced project health, weekly velocity &amp; team workload</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
@@ -81,95 +214,173 @@ export function ProjectVelocityOverview() {
             Avg Progress: {avgProgress}%
           </span>
           <span className="inline-flex items-center rounded-full border border-emerald-300 bg-white px-2.5 py-1 text-[10px] font-semibold text-emerald-700">
-            Tasks Done: {totals.done}/{totals.total}
+            {scopedTasks.length} Tasks In Scope
           </span>
         </div>
       </div>
       <CardContent className="w-full min-w-0 overflow-hidden px-5 pb-5 pt-4 sm:px-6">
-        <div className="grid gap-6 lg:grid-cols-2">
-          {/* Left — Project completion bars */}
+        <div className="grid gap-6 xl:grid-cols-3">
+          {/* ===== Column 1: Project Health & Stage Breakdown ===== */}
           <div className="flex min-w-0 flex-col">
-            <p className="mb-3 text-[11px] font-semibold uppercase tracking-wide text-gray-400">Project Completion %</p>
-            <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1">
-              {projectStats.map((p: ProjectStat) => (
-                <div
-                  key={p.projectId}
-                  className="grid grid-cols-[120px_1fr_72px] items-center gap-3"
-                  title={`${p.name}: ${p.done}/${p.total} tasks (${p.progress}%)`}
-                >
-                  <span className="truncate text-sm font-medium text-slate-800">{p.name}</span>
-                  <div className="h-3 rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-emerald-600 to-emerald-400 transition-all duration-500"
-                      style={{ width: `${p.progress}%` }}
-                    />
-                  </div>
-                  <span className="text-right">
-                    <span className="block text-sm font-semibold text-slate-800 tabular-nums">{p.progress}%</span>
-                    <span className="block text-[10px] text-slate-400 tabular-nums">{p.done}/{p.total}</span>
-                  </span>
-                </div>
-              ))}
+            <p className="mb-3 text-[11px] font-semibold uppercase tracking-wide text-gray-400">Project Health &amp; Stage Breakdown</p>
+            <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+              {projectStats.map((p) => {
+                const active = projectScope === p.projectId;
+                const isLate = p.status !== 'completed' && p.progress < 100 && p.deadline && new Date(p.deadline) < new Date();
+                const segTotal = Math.max(1, p.seg.completed + p.seg.in_progress + p.seg.review + p.seg.todo);
+                const daysLeft = p.deadline ? Math.ceil((new Date(p.deadline).getTime() - Date.now()) / 86400000) : null;
+                const cat = [p.section, p.service].filter(Boolean).join(' • ');
+                return (
+                  <button
+                    key={p.projectId}
+                    type="button"
+                    onClick={() => setProjectScope(active ? null : p.projectId)}
+                    className={cn(
+                      'block w-full rounded-xl border p-3 text-left transition-all duration-200',
+                      active ? 'border-emerald-300 bg-emerald-50/40 shadow-sm ring-1 ring-emerald-200' : 'border-slate-200 bg-white hover:border-slate-300 hover:shadow-sm',
+                    )}
+                  >
+                    <div className="flex items-center gap-3">
+                      <MiniGauge pct={p.progress} late={!!isLate} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-[12.5px] font-bold text-slate-800">{p.name}</span>
+                          {cat && <span className="shrink-0 truncate rounded-full bg-slate-100 px-1.5 py-px text-[8.5px] font-bold text-slate-500">{cat}</span>}
+                        </div>
+                        <div className="mt-1.5 flex h-1.5 w-full gap-px overflow-hidden rounded-full bg-slate-100">
+                          {([
+                            { n: p.seg.completed, c: '#10b981' },
+                            { n: p.seg.in_progress, c: '#3b82f6' },
+                            { n: p.seg.review, c: '#8b5cf6' },
+                            { n: p.seg.todo, c: '#cbd5e1' },
+                          ]).map((s, i) => (
+                            <div key={i} className="h-full rounded-full" style={{ width: `${(s.n / segTotal) * 100}%`, background: s.c, minWidth: s.n ? 3 : 0 }} />
+                          ))}
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <p className="text-[12px] font-extrabold tabular-nums text-slate-800">{p.done}/{p.total} Tasks</p>
+                        <p className="text-[9px] font-bold tabular-nums text-slate-400">{p.progress}%</p>
+                        <span className={cn('mt-0.5 inline-block rounded-full px-1.5 py-px text-[8px] font-extrabold ring-1', isLate ? 'bg-rose-50 text-rose-600 ring-rose-200' : 'bg-emerald-50 text-emerald-600 ring-emerald-200')}>
+                          {daysLeft != null && daysLeft >= 0 ? `Due ${new Date(p.deadline!).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} • ${daysLeft}d left` : isLate ? 'Overdue' : 'On Track'}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Task breakdown footer */}
-            <div className="mt-4 border-t border-slate-100 pt-3">
-              <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-gray-400">Task Breakdown</p>
-              <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                {STATUS_SEGMENTS.map((s) => {
-                  const count = totals.seg[s.key as keyof typeof totals.seg];
-                  const w = totals.total ? (count / totals.total) * 100 : 0;
-                  if (!w) return null;
-                  return <div key={s.key} className={s.dot} style={{ width: `${w}%` }} title={`${s.label}: ${count}`} />;
-                })}
-              </div>
-              <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
-                {STATUS_SEGMENTS.map((s) => (
-                  <span key={s.key} className="inline-flex items-center gap-1 text-[10px] text-slate-500">
-                    <span className={`h-1.5 w-1.5 rounded-full ${s.dot}`} />
-                    {s.label} <span className="font-semibold text-slate-700 tabular-nums">{totals.seg[s.key as keyof typeof totals.seg]}</span>
-                  </span>
-                ))}
-              </div>
+            {/* 4 stage mini-cards — click to filter columns 2 & 3 */}
+            <p className="mb-2 mt-4 text-[10px] font-semibold uppercase tracking-wide text-gray-400">Stage Filter</p>
+            <div className="grid grid-cols-4 gap-2">
+              {STAGE_TILES.map((s, i) => {
+                const n = scopedTasks.filter((t: any) => stageOf(t) === s.key).length;
+                const total = Math.max(1, scopedTasks.length);
+                const pct = Math.round((n / total) * 100);
+                const active = stageScope === s.key;
+                return (
+                  <motion.button
+                    key={s.key}
+                    type="button"
+                    initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}
+                    onClick={() => setStageScope(active ? null : s.key)}
+                    className={cn('rounded-xl border p-2 text-center transition-all', s.tint, active ? 'ring-2' : 'border-slate-100 hover:shadow-sm')}
+                    style={active ? { borderColor: s.color, boxShadow: `0 0 0 2px ${s.color}33` } : undefined}
+                  >
+                    <span className="mx-auto mb-1 block h-1 w-6 rounded-full" style={{ background: s.color }} />
+                    <p className={cn('text-base font-extrabold tabular-nums leading-none', s.text)}>{n}</p>
+                    <p className="mt-0.5 text-[8px] font-extrabold uppercase tracking-wide text-slate-400">{s.label}</p>
+                    <p className="text-[8.5px] font-bold tabular-nums text-slate-400">{pct}%</p>
+                  </motion.button>
+                );
+              })}
             </div>
+            {(projectScope || stageScope) && (
+              <button type="button" onClick={() => { setProjectScope(null); setStageScope(null); }} className="mt-2 self-start text-[10px] font-bold text-emerald-600 hover:underline">
+                ✕ Clear scope filters
+              </button>
+            )}
           </div>
 
-          {/* Right — 24-day velocity wave */}
+          {/* ===== Column 2: Weekly deliverable velocity combo chart ===== */}
           <div className="flex min-w-0 flex-col">
-            <p className="mb-3 text-[11px] font-semibold uppercase tracking-wide text-gray-400">24-Day Sprint Velocity &amp; Progress</p>
-            <div className="mb-3 flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => setScope('all')}
-                className={`max-w-full truncate rounded-full border px-2.5 py-1 text-[11px] font-medium transition-all ${
-                  scope === 'all'
-                    ? 'border-emerald-500 bg-emerald-50 text-emerald-700 shadow-sm'
-                    : 'border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:text-emerald-700'
-                }`}
-              >
-                All Projects
-              </button>
-              {projectStats.slice(0, 8).map((p) => (
-                <button
-                  key={p.projectId}
-                  type="button"
-                  onClick={() => setScope(p.projectId)}
-                  className={`max-w-full truncate rounded-full border px-2.5 py-1 text-[11px] font-medium transition-all ${
-                    scope === p.projectId
-                      ? 'border-emerald-500 bg-emerald-50 text-emerald-700 shadow-sm'
-                      : 'border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:text-emerald-700'
-                  }`}
-                >
-                  {p.name}
-                </button>
+            <p className="mb-3 text-[11px] font-semibold uppercase tracking-wide text-gray-400">Deliverable Type &amp; Weekly Velocity</p>
+            <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-semibold text-slate-500">
+              <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Completed</span>
+              <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-sky-500" /> Scheduled / Active</span>
+              <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-violet-500" /> Momentum</span>
+            </div>
+            <div className="h-56 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={weekData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} barGap={3} barCategoryGap="30%">
+                  <defs>
+                    <linearGradient id="wk-done" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#10b981" /><stop offset="100%" stopColor="#059669" />
+                    </linearGradient>
+                    <linearGradient id="wk-sched" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#3b82f6" /><stop offset="100%" stopColor="#2563eb" />
+                    </linearGradient>
+                    <linearGradient id="wk-mom" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#8b5cf6" stopOpacity="0.30" />
+                      <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0" />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid vertical={false} stroke="rgba(148,163,184,0.14)" strokeDasharray="4 6" />
+                  <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fontSize: 10, fill: '#94A3B8' }} />
+                  <YAxis
+                    domain={[0, yMax]} ticks={yTicks} tickLine={false} axisLine={false}
+                    tick={{ fontSize: 10, fill: '#64748B' }} width={34} allowDecimals={false}
+                  />
+                  <Tooltip content={<WeekTip />} cursor={{ fill: 'rgba(16,185,129,0.05)' }} />
+                  <Bar dataKey="completed" name="Completed" fill="url(#wk-done)" radius={[5, 5, 0, 0]} maxBarSize={18} />
+                  <Bar dataKey="scheduled" name="Scheduled" fill="url(#wk-sched)" radius={[5, 5, 0, 0]} maxBarSize={18} />
+                  <Area
+                    type="monotone" dataKey="momentum" name="Momentum" stroke="#8b5cf6" strokeWidth={2}
+                    fill="url(#wk-mom)" dot={{ r: 2.5, fill: '#fff', stroke: '#8b5cf6', strokeWidth: 1.5 }}
+                    activeDot={{ r: 5, fill: '#8b5cf6', stroke: '#fff', strokeWidth: 2 }}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+            <p className="mt-1.5 text-[10px] text-slate-400">Last 7 days · {projectScope ? projectStats.find((p) => p.projectId === projectScope)?.name : 'All projects'} · {stageScope ? STAGE_TILES.find((s) => s.key === stageScope)?.label : 'All stages'}</p>
+          </div>
+
+          {/* ===== Column 3: Department & Owner Workload Pulse ===== */}
+          <div className="flex min-w-0 flex-col">
+            <div className="mb-3 flex items-center justify-between">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Department &amp; Owner Workload Pulse</p>
+              <span className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-extrabold ring-1', slaPct >= 90 ? 'bg-emerald-50 text-emerald-700 ring-emerald-200' : 'bg-rose-50 text-rose-700 ring-rose-200')}>
+                {slaPct >= 90 ? '✓' : <AlertTriangle className="h-2.5 w-2.5" />} {slaPct}% On-Time SLA
+              </span>
+            </div>
+            <div className="flex-1 space-y-2.5">
+              {deptStats.map((d) => (
+                <div key={d.name} className="rounded-xl border border-slate-100 bg-slate-50/60 p-2.5">
+                  <div className="flex items-center gap-2">
+                    {d.owner ? (
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 text-[7.5px] font-extrabold text-white ring-2 ring-white" title={fullName(d.owner)}>
+                        {initials(d.owner.firstName, d.owner.lastName)}
+                      </span>
+                    ) : <span className="h-6 w-6 shrink-0 rounded-full bg-slate-200 ring-2 ring-white" />}
+                    <span className="min-w-0 flex-1 truncate text-[11.5px] font-bold text-slate-700">{d.name}</span>
+                    <span className="shrink-0 text-[10px] font-extrabold tabular-nums text-slate-500">{d.done}/{d.total}</span>
+                    {d === bottleneck && d.overdue > 0 && (
+                      <span className="shrink-0 rounded-full bg-rose-100 px-1.5 py-px text-[8px] font-extrabold text-rose-600">Bottleneck</span>
+                    )}
+                  </div>
+                  <div className="mt-1.5 flex h-1.5 w-full gap-px overflow-hidden rounded-full bg-slate-200/70">
+                    <div className="h-full rounded-full bg-emerald-500 transition-all duration-700" style={{ width: `${(d.done / Math.max(1, d.total)) * 100}%` }} />
+                    <div className="h-full flex-1 rounded-full bg-sky-400/60" />
+                  </div>
+                  <div className="mt-1 flex items-center justify-between text-[9px] font-semibold text-slate-400">
+                    <span>{d.pct}% complete{d.overdue ? ` • ${d.overdue} overdue` : ''}</span>
+                    <span>SLA {d.sla}%</span>
+                  </div>
+                </div>
               ))}
+              {!deptStats.length && <p className="py-8 text-center text-xs text-slate-400">No tasks in scope</p>}
             </div>
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="truncate text-sm font-semibold text-slate-800">{scopeName}</span>
-              <span className="shrink-0 text-sm font-bold text-emerald-600 tabular-nums">{scopePct}%</span>
-            </div>
-            <ProjectWaveChart data={waveData} scopeName={scopeName} />
-            <p className="mt-1.5 text-[10px] text-slate-400">Dashed = planned 24-day target · solid = actual auto-calculated progress</p>
           </div>
         </div>
       </CardContent>

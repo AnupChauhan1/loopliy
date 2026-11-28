@@ -17,6 +17,7 @@ import { useDebouncedValue } from '@/lib/hooks/use-debounced-value';
 import { smartAutoAssignTask, candidateText } from '@/lib/autoAssign';
 import { TaskProgressBar } from '@/components/task-progress-bar';
 import { TaskProgressOverview } from '@/components/task-progress-overview';
+import { ZohoTaskGrid } from '@/components/zoho-task-grid';
 import Link from 'next/link';
 
 const STATUS_COLUMNS = ['todo', 'in_progress', 'in_review', 'changes_requested', 'completed'];
@@ -98,6 +99,11 @@ function TasksPageInner() {
   const [projectId, setProjectId] = useState(searchParams.get('projectId') ?? 'all');
   const [showCreate, setShowCreate] = useState(searchParams.get('create') === '1');
   const [editing, setEditing] = useState<any>(null);
+  const isAdmin = role === 'admin';
+  const [groupTab, setGroupTab] = useState<'tasklist' | 'project' | 'employee' | 'strategist' | 'manager'>('tasklist');
+  const [viewFilter, setViewFilter] = useState<'all' | 'open' | 'overdue' | 'completed'>('all');
+  const [ownerId, setOwnerId] = useState('all');
+  const [quick, setQuick] = useState<'active' | 'done' | 'overdue' | null>(null);
   const queryClient = useQueryClient();
 
   const params: any = { limit: 100 };
@@ -199,6 +205,46 @@ function TasksPageInner() {
 
   const tasks: any[] = data?.tasks ?? [];
 
+  // Inline status updates from grouped views
+  const updateStatus = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: string }) => api.post(`/tasks/${id}/status`, { status }),
+    onSuccess: invalidateTasks,
+  });
+
+  // Quick KPI filters (Active / Done / Overdue) + toolbar view filter
+  const DONE_STATUSES = ['completed', 'approved'];
+  const effectiveQuick = quick ?? (viewFilter === 'overdue' ? 'overdue' : viewFilter === 'completed' ? 'done' : viewFilter === 'open' ? 'active' : null);
+  const displayTasks = useMemo(() => {
+    return tasks.filter((t: any) => {
+      if (effectiveQuick === 'done' && !DONE_STATUSES.includes(t.status)) return false;
+      if (effectiveQuick === 'active' && (DONE_STATUSES.includes(t.status) || t.status === 'cancelled')) return false;
+      if (effectiveQuick === 'overdue' && (DONE_STATUSES.includes(t.status) || !t.deadline || new Date(t.deadline).getTime() >= Date.now())) return false;
+      if (ownerId === '__none' && (t.assignees?.length ?? 0) > 0) return false;
+      if (ownerId !== 'all' && ownerId !== '__none' && !(t.assignees ?? []).some((a: any) => (a.userId ?? a.user?.id) === ownerId)) return false;
+      return true;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tasks, effectiveQuick, ownerId]);
+
+  // Owner filter options — every assignee across the loaded task set
+  const ownerOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    let hasUnassigned = false;
+    for (const t of tasks) {
+      if (!(t.assignees ?? []).length) { hasUnassigned = true; continue; }
+      for (const a of t.assignees ?? []) {
+        const u = a.user ?? a;
+        const id = a.userId ?? u?.id;
+        if (id && !map.has(id)) map.set(id, fullName(u) || 'Unknown');
+      }
+    }
+    return { list: [...map.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)), hasUnassigned };
+  }, [tasks]);
+
+  // Analytics scope: quick-filtered list
+  const analyticsTasks = displayTasks;
+  const GROUP_LABELS: Record<string, string> = { tasklist: 'Task List', project: 'Project-Wise', employee: 'Employee-Wise', strategist: 'Strategist-Wise', manager: 'Manager-Wise' };
+
   // Projects with unassigned tasks → one-click auto-assign to the project team
   const projectNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -221,6 +267,13 @@ function TasksPageInner() {
       queryClient.invalidateQueries({ queryKey: ['tasks'] });
       queryClient.invalidateQueries({ queryKey: ['projects'] });
     },
+  });
+
+  // Inline quick-add from grouped spreadsheet rows
+  const quickAddTask = useMutation({
+    mutationFn: ({ title, projectId }: { title: string; projectId?: string }) =>
+      api.post('/tasks', { title, status: 'todo', priority: 'medium', projectId: projectId || undefined }),
+    onSuccess: invalidateTasks,
   });
 
   return (
@@ -247,9 +300,9 @@ function TasksPageInner() {
         </div>
       </div>
 
-      {/* Filters */}
+      {/* Unified filter toolbar */}
       <Card className="card-premium card-hover-premium animate-scale-in">
-        <CardContent className="p-3.5 flex flex-wrap items-center gap-3">
+        <CardContent className="flex flex-wrap items-center gap-2.5 p-3.5">
           <div className="relative flex-1 min-w-[200px] max-w-sm">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
             <input
@@ -260,6 +313,24 @@ function TasksPageInner() {
               className="w-full rounded-lg border border-gray-200 bg-gray-50/60 py-2 pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/40 focus:bg-white focus:shadow-md focus:shadow-brand-500/10 transition-all duration-200 smooth-transition"
             />
           </div>
+          <select value={viewFilter} onChange={(e) => { setViewFilter(e.target.value as any); setQuick(null); }} className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-slate-600 smooth-transition hover:border-brand-300 focus:ring-2 focus:ring-brand-500/40">
+            <option value="all">All Tasks</option>
+            <option value="open">All Open</option>
+            <option value="overdue">Overdue</option>
+            <option value="completed">Completed</option>
+          </select>
+          <select value={groupTab} onChange={(e) => setGroupTab(e.target.value as any)} className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-slate-600 smooth-transition hover:border-brand-300 focus:ring-2 focus:ring-brand-500/40">
+            <option value="tasklist">Group By: Task List</option>
+            <option value="project">Group By: Project-Wise</option>
+            <option value="employee">Group By: Owner / Employee-Wise</option>
+            <option value="strategist">Group By: Strategist-Wise</option>
+            <option value="manager">Group By: Manager-Wise</option>
+          </select>
+          <select value={ownerId} onChange={(e) => setOwnerId(e.target.value)} className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-slate-600 smooth-transition hover:border-brand-300 focus:ring-2 focus:ring-brand-500/40">
+            <option value="all">All Owners</option>
+            {ownerOptions.list.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+            {ownerOptions.hasUnassigned && <option value="__none">Unassigned</option>}
+          </select>
           <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm smooth-transition hover:border-brand-300 focus:ring-2 focus:ring-brand-500/40">
             <option value="all">All statuses</option>
             {Object.entries(COLUMN_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -275,6 +346,11 @@ function TasksPageInner() {
             <option value="all">All projects</option>
             {(projects?.projects ?? []).map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
+          <span className="ml-auto hidden items-center gap-3 text-[10.5px] font-bold text-slate-400 lg:flex">
+            <button type="button" className="transition hover:text-emerald-600">Automation</button>
+            <span className="text-slate-200">|</span>
+            <button type="button" className="transition hover:text-emerald-600">Web Form</button>
+          </span>
         </CardContent>
       </Card>
 
@@ -296,115 +372,33 @@ function TasksPageInner() {
         </div>
       )}
 
-      {/* Graphical task progress & delivery overview */}
-      {!isLoading && tasks.length > 0 && (
+      {/* Graphical task progress & delivery overview — recalculates per tab/filter/group focus */}
+      {!isLoading && analyticsTasks.length > 0 && (
         <TaskProgressOverview
-          tasks={tasks}
+          tasks={analyticsTasks}
           onSelectStage={(s) => setStatus(s ?? 'all')}
+          onQuickFilter={(k) => setQuick((q) => (q === k ? null : k))}
+          quickActive={effectiveQuick}
+          scopeLabel={groupTab !== 'tasklist' ? GROUP_LABELS[groupTab] : undefined}
         />
       )}
 
       {isLoading ? (
         <div className="flex h-48 items-center justify-center"><div className="h-5 w-5 rounded-full border-2 border-gray-300 border-t-brand-500 animate-spin" /></div>
       ) : view === 'list' ? (
-        <Card className="card-premium card-hover-premium animate-scale-in">
-          <CardContent className="p-0">
-            {/* Mobile stacked cards */}
-            <div className="divide-y divide-gray-100 md:hidden">
-              {tasks.map((task) => (
-                <div key={task.id} className="flex items-start justify-between gap-3 p-4">
-                  <div className="min-w-0 flex-1">
-                    <Link href={`/tasks/${task.id}`} className="block text-sm font-semibold text-gray-900 hover:text-brand-700">{task.title}</Link>
-                    <p className="mt-0.5 text-[11px] text-gray-400">{task.taskNumber}{task.department ? ` · ${task.department.name}` : ''}</p>
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      <StatusBadge status={task.status} />
-                      <PriorityBadge priority={task.priority} />
-                    </div>
-                    <div className="mt-2">
-                      <TaskProgressBar status={task.status} progress={task.progress} creativeStage={task.creativeStage} compact />
-                    </div>
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-gray-500">
-                      <span className={isOverdue(task.deadline, task.status) ? 'font-medium text-rose-600' : ''}>
-                        <CalendarDays className="mr-1 inline h-3 w-3" />{fmtDate(task.deadline)}
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        {task.assignees.slice(0, 3).map((a: any) => (
-                          <span key={a.id} title={fullName(a.user)} className="flex h-6 w-6 items-center justify-center rounded-full gradient-brand text-[8px] font-semibold text-white ring-2 ring-white">
-                            {initials(a.user.firstName, a.user.lastName)}
-                          </span>
-                        ))}
-                        {!task.assignees.length && <span className="text-gray-400">Unassigned</span>}
-                      </span>
-                    </div>
-                  </div>
-                  <TaskMenu task={task} manager={manager} onEdit={openEdit} onDelete={confirmDelete} />
-                </div>
-              ))}
-              {!tasks.length && (
-                <p className="py-12 text-center text-sm text-gray-400">No tasks match your filters</p>
-              )}
-            </div>
-            <div className="hidden overflow-x-auto md:block">
-              <table className="w-full min-w-[720px] stagger-rows">
-                <thead>
-                  <tr className="border-b border-gray-100 text-left">
-                    <th className="py-3 px-4 text-[11px] font-semibold uppercase tracking-wider text-gray-400">Task</th>
-                    <th className="py-3 px-4 text-[11px] font-semibold uppercase tracking-wider text-gray-400">Status</th>
-                    <th className="py-3 px-4 text-[11px] font-semibold uppercase tracking-wider text-gray-400">Priority</th>
-                    <th className="py-3 px-4 text-[11px] font-semibold uppercase tracking-wider text-gray-400">Assignees</th>
-                    <th className="py-3 px-4 text-[11px] font-semibold uppercase tracking-wider text-gray-400">Due</th>
-                    <th className="py-3 px-4 text-[11px] font-semibold uppercase tracking-wider text-gray-400">Progress</th>
-                    <th className="py-3 px-4" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {tasks.map((task) => (
-                    <tr key={task.id} className="border-b border-gray-50 last:border-0 hover:bg-gray-50/60 transition-colors smooth-transition">
-                      <td className="py-3.5 px-4">
-                        <Link href={`/tasks/${task.id}`} className="text-sm font-medium text-gray-900 hover:text-brand-700 smooth-transition">{task.title}</Link>
-                        <p className="text-[11px] text-gray-400 mt-0.5">{task.taskNumber} {task.department ? `· ${task.department.name}` : ''}</p>
-                      </td>
-                      <td className="py-3.5 px-4"><StatusBadge status={task.status} /></td>
-                      <td className="py-3.5 px-4"><PriorityBadge priority={task.priority} /></td>
-                      <td className="py-3.5 px-4">
-                        <div className="flex -space-x-1.5">
-                          {task.assignees.slice(0, 3).map((a: any) => (
-                            <span key={a.id} title={fullName(a.user)} className="flex h-7 w-7 items-center justify-center rounded-full gradient-brand text-[9px] font-semibold text-white ring-2 ring-white smooth-transition hover:scale-110 hover:z-10">
-                              {initials(a.user.firstName, a.user.lastName)}
-                            </span>
-                          ))}
-                          {task.assignees.length > 3 && <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gray-100 text-[9px] font-semibold text-gray-600 ring-2 ring-white">+{task.assignees.length - 3}</span>}
-                          {!task.assignees.length && <span className="text-xs text-gray-400">—</span>}
-                        </div>
-                      </td>
-                      <td className={`py-3.5 px-4 text-sm ${isOverdue(task.deadline, task.status) ? 'text-rose-600 font-medium' : 'text-gray-500'}`}>
-                        {fmtDate(task.deadline)}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <div className="w-32" title={`Auto progress: ${task.progress}%`}>
-                          <TaskProgressBar status={task.status} progress={task.progress} creativeStage={task.creativeStage} compact />
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <div className="flex items-center justify-end gap-1">
-                          {task.assignees?.some((a: any) => a.userId === user?.id) && <TaskActions task={task} compact />}
-                          <TaskMenu task={task} manager={manager} onEdit={openEdit} onDelete={confirmDelete} />
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {!tasks.length && (
-                    <tr><td colSpan={7} className="py-12 text-center text-sm text-gray-400">No tasks match your filters</td></tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
+        <ZohoTaskGrid
+          tasks={displayTasks}
+          groupBy={groupTab}
+          users={users?.users ?? users ?? []}
+          canEdit={manager}
+          onEdit={openEdit}
+          onStatus={(id, s) => updateStatus.mutate({ id, status: s })}
+          onCreate={(title, pid) => quickAddTask.mutate({ title, projectId: pid })}
+        />
       ) : (
         <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 stagger-fade-in">
           {STATUS_COLUMNS.map((col) => {
-            const colTasks = tasks.filter((t) => t.status === col);
+            const colTasks = displayTasks.filter((t) => t.status === col);
             return (
               <div key={col} className="rounded-2xl border border-gray-200 bg-white p-3 shadow-card card-hover-premium smooth-transition">
                 <div className="flex items-center justify-between px-1.5 pb-3">

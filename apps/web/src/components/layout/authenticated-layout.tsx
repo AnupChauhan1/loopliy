@@ -200,7 +200,10 @@ export function AuthenticatedLayout({ children }: { children: React.ReactNode })
   return (
     <TimeTrackerProvider>
     <NotificationAlarms />
-    <div className="relative flex h-dvh min-h-0">
+    <div
+      className="relative flex h-dvh min-h-0"
+      style={{ '--sidebar-w': `${collapsed ? 84 : 248}px` } as React.CSSProperties}
+    >
       <AuroraBackground />
 
       {/* Mobile backdrop */}

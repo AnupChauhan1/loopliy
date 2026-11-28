@@ -165,14 +165,23 @@ export function ProjectDetailDrawer({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-[90] flex justify-end bg-black/40 backdrop-blur-[2px] animate-fade-in" onClick={onClose}>
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm md:p-10 animate-fade-in" onClick={onClose}>
       <div
-        className="flex h-full w-full max-w-xl flex-col overflow-hidden bg-white shadow-2xl animate-slide-in-right"
+        className="flex h-[85vh] w-[95vw] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl md:h-[72vh] md:w-[70vw] md:max-w-5xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="border-b border-gray-100 px-5 py-4 sm:px-6">
+        <div className="mx-auto w-full max-w-6xl border-b border-gray-100 px-5 py-4 sm:px-6">
+          <button
+            type="button"
+            onClick={onClose}
+            className="mb-2 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-bold text-emerald-700 transition hover:bg-emerald-50"
+          >
+            ← Back to Projects
+          </button>
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -276,7 +285,7 @@ export function ProjectDetailDrawer({
         </div>
 
         {/* Task list */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6">
+        <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col overflow-y-auto px-5 py-4 sm:px-6">
           <div className="mb-2 flex items-center justify-between">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">
               Project Tasks · {stats.active} active · {stats.done} done
@@ -286,7 +295,7 @@ export function ProjectDetailDrawer({
           {tasks.length === 0 ? (
             <p className="py-10 text-center text-sm text-gray-400">No tasks generated for this project yet</p>
           ) : (
-            <div className="space-y-2">
+            <div className="grid gap-2 md:grid-cols-2 2xl:grid-cols-3">
               {tasks.map((t: any) => {
                 const pct = taskProgress(t.status);
                 return (
@@ -430,6 +439,7 @@ export function ProjectDetailDrawer({
         </>,
         document.body,
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }

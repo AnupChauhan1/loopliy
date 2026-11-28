@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, CircleDot, Gauge, Loader, SearchCheck, Send, X } from 'lucide-react';
+import { CheckCircle2, CircleDot, Gauge, Loader, Send, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const DONE = ['completed', 'approved'];
@@ -17,24 +17,22 @@ function isOverdueTask(t: any): boolean {
   return new Date(t.deadline).getTime() < Date.now();
 }
 
-type StageKey = 'todo' | 'progress' | 'strategist' | 'client' | 'done';
+type StageKey = 'todo' | 'progress' | 'review' | 'done';
 
-const STAGES: { key: StageKey; label: string; color: string; icon: any }[] = [
-  { key: 'todo', label: 'To Do', color: '#64748b', icon: CircleDot },
-  { key: 'progress', label: 'In Progress', color: '#0ea5e9', icon: Loader },
-  { key: 'strategist', label: 'Strategist Review', color: '#f59e0b', icon: SearchCheck },
-  { key: 'client', label: 'Client Review', color: '#8b5cf6', icon: Send },
-  { key: 'done', label: 'Posted / Done', color: '#059669', icon: CheckCircle2 },
+const STAGES: { key: StageKey; label: string; color: string; tint: string; icon: any }[] = [
+  { key: 'todo', label: 'To Do', color: '#6366f1', tint: 'bg-indigo-50/60', icon: CircleDot },
+  { key: 'progress', label: 'In Progress', color: '#0ea5e9', tint: 'bg-sky-50/60', icon: Loader },
+  { key: 'review', label: 'Client Review', color: '#8b5cf6', tint: 'bg-violet-50/60', icon: Send },
+  { key: 'done', label: 'Completed', color: '#10b981', tint: 'bg-emerald-50/60', icon: CheckCircle2 },
 ];
 
 const STAGE_STATUS: Record<StageKey, string> = {
-  todo: 'todo', progress: 'in_progress', strategist: 'in_review', client: 'client_review', done: 'completed',
+  todo: 'todo', progress: 'in_progress', review: 'client_review', done: 'completed',
 };
 
 function bucket(t: any): StageKey {
   if (DONE.includes(t.status) || (t.creativeStage ?? 0) >= 4) return 'done';
-  if (t.status === 'client_review' || (t.creativeStage ?? 0) === 3) return 'client';
-  if (t.status === 'in_review' || (t.creativeStage ?? 0) === 2) return 'strategist';
+  if (['in_review', 'client_review'].includes(t.status) || (t.creativeStage ?? 0) >= 2) return 'review';
   if (['in_progress', 'changes_requested'].includes(t.status) || (t.creativeStage ?? 0) === 1) return 'progress';
   return 'todo';
 }
@@ -46,11 +44,15 @@ export function TaskProgressOverview({
   tasks,
   compact = false,
   onSelectStage,
+  onQuickFilter,
+  quickActive,
   scopeLabel,
 }: {
   tasks: any[];
   compact?: boolean;
   onSelectStage?: (status: string | null) => void;
+  onQuickFilter?: (kind: 'active' | 'done' | 'overdue' | null) => void;
+  quickActive?: string | null;
   scopeLabel?: string;
 }) {
   const [selected, setSelected] = useState<StageKey | null>(null);
@@ -67,7 +69,7 @@ export function TaskProgressOverview({
   }, []);
 
   const stats = useMemo(() => {
-    const counts: Record<StageKey, number> = { todo: 0, progress: 0, strategist: 0, client: 0, done: 0 };
+    const counts: Record<StageKey, number> = { todo: 0, progress: 0, review: 0, done: 0 };
     let weighted = 0;
     let overdue = 0;
     let active = 0;
@@ -114,12 +116,31 @@ export function TaskProgressOverview({
       return { date: d.date, value: cum + openUnits * ((i + 1) / 14), delta: d.completed };
     });
 
+    // Avg turnaround (days) across completed tasks with createdAt + completedAt
+    let turnSum = 0, turnN = 0;
+    for (const t of tasks) {
+      if (DONE.includes(t.status) && t.createdAt && t.completedAt) {
+        const d = (new Date(t.completedAt).getTime() - new Date(t.createdAt).getTime()) / 86400000;
+        if (d >= 0 && d < 365) { turnSum += d; turnN++; }
+      }
+    }
+
     const total = tasks.length;
+    // Segmented donut shares: done / in-progress / review / overdue
+    let inProg = 0, review = 0;
+    for (const t of tasks) {
+      if (DONE.includes(t.status)) continue;
+      if (isOverdueTask(t)) continue;
+      if (['in_review', 'client_review'].includes(t.status) || (t.creativeStage ?? 0) >= 2) review++;
+      else inProg++;
+    }
     return {
       counts, series,
+      seg: { done: counts.done, active: inProg, review, overdue },
       weightedPct: total ? Math.round(weighted / total) : 0,
       slaPct: total ? Math.round(((total - overdue) / total) * 100) : 100,
       overdue, active, done: counts.done, total, closedSprint, dueWeek,
+      avgTurnaround: turnN ? Math.round((turnSum / turnN) * 10) / 10 : null,
       planned: (i: number) => (total * (i + 1)) / 14,
     };
   }, [tasks]);
@@ -177,18 +198,37 @@ export function TaskProgressOverview({
         </div>
 
         <div className="relative mt-5 flex items-center gap-5">
+          {/* Multi-segment glowing radial gauge */}
           <div className="relative h-24 w-24 shrink-0">
-            <svg viewBox="0 0 84 84" className="h-full w-full -rotate-90">
-              <circle cx="42" cy="42" r={ringR} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="7" />
-              <circle cx="42" cy="42" r={ringR} fill="none" stroke="url(#heroRing)" strokeWidth="7" strokeLinecap="round"
-                strokeDasharray={ringC} strokeDashoffset={ringC * (1 - stats.weightedPct / 100)}
-                className="transition-all duration-700" style={{ filter: 'drop-shadow(0 0 6px rgba(16,185,129,0.7))' }} />
-              <defs>
-                <linearGradient id="heroRing" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stopColor="#059669" /><stop offset="100%" stopColor="#34d399" />
-                </linearGradient>
-              </defs>
-            </svg>
+            {(() => {
+              const segs = [
+                { key: 'done', color: '#34d399', val: stats.seg.done },
+                { key: 'active', color: '#38bdf8', val: stats.seg.active },
+                { key: 'review', color: '#a78bfa', val: stats.seg.review },
+                { key: 'overdue', color: '#fb7185', val: stats.seg.overdue },
+              ];
+              const totalSeg = Math.max(1, stats.total);
+              let acc = 0;
+              return (
+                <svg viewBox="0 0 84 84" className="h-full w-full -rotate-90">
+                  <circle cx="42" cy="42" r={ringR} fill="none" stroke="rgba(255,255,255,0.10)" strokeWidth="8" />
+                  {segs.map((s) => {
+                    const frac = s.val / totalSeg;
+                    const dash = frac * ringC;
+                    const offset = -acc * ringC;
+                    acc += frac;
+                    if (!s.val) return null;
+                    return (
+                      <circle key={s.key} cx="42" cy="42" r={ringR} fill="none"
+                        stroke={s.color} strokeWidth="8" strokeLinecap="round"
+                        strokeDasharray={`${Math.max(2, dash - 2)} ${ringC - Math.max(2, dash - 2)}`}
+                        strokeDashoffset={offset}
+                        style={{ filter: `drop-shadow(0 0 5px ${s.color}aa)`, transition: 'stroke-dasharray .6s' }} />
+                    );
+                  })}
+                </svg>
+              );
+            })()}
             <div className="absolute inset-0 flex flex-col items-center justify-center">
               <span className="text-xl font-bold tabular-nums">{stats.weightedPct}%</span>
             </div>
@@ -204,17 +244,25 @@ export function TaskProgressOverview({
 
         <div className="relative mt-5 grid grid-cols-3 gap-2">
           {[
-            { label: 'Active', value: stats.active, danger: false },
-            { label: 'Done', value: stats.done, danger: false },
-            { label: 'Overdue', value: stats.overdue, danger: stats.overdue > 0 },
+            { label: 'Active', value: stats.active, kind: 'active' as const, danger: false },
+            { label: 'Done', value: stats.done, kind: 'done' as const, danger: false },
+            { label: 'Overdue', value: stats.overdue, kind: 'overdue' as const, danger: stats.overdue > 0 },
           ].map((c) => (
-            <div key={c.label} className={cn(
-              'rounded-xl border px-2 py-2 text-center backdrop-blur transition',
-              c.danger ? 'border-rose-400/30 bg-rose-400/10' : 'border-white/10 bg-white/10',
-            )}>
+            <button
+              key={c.label}
+              type="button"
+              disabled={!onQuickFilter}
+              onClick={() => onQuickFilter?.(quickActive === c.kind ? null : c.kind)}
+              className={cn(
+                'rounded-xl border px-2 py-2 text-center backdrop-blur transition',
+                c.danger ? 'border-rose-400/30 bg-rose-400/10' : 'border-white/10 bg-white/10',
+                onQuickFilter && 'cursor-pointer hover:bg-white/20',
+                quickActive === c.kind && 'ring-2 ring-white/60',
+              )}
+            >
               <p className={cn('text-base font-bold tabular-nums', c.danger && 'text-rose-300')}>{c.value}</p>
               <p className="text-[9px] font-semibold uppercase tracking-wide text-emerald-100/60">{c.label}</p>
-            </div>
+            </button>
           ))}
         </div>
       </div>
@@ -231,11 +279,29 @@ export function TaskProgressOverview({
             <span className="text-[9px] font-semibold uppercase tracking-wide text-slate-300">Click to filter</span>
           ) : null}
         </div>
-        <div className="mt-4 space-y-3.5">
+        {/* Top segmented pipeline bar — 8px, zero-count stages keep a visible track */}
+        <div className="mt-4 flex h-2 w-full gap-1">
           {STAGES.map((s) => {
+            const n = stats.counts[s.key];
+            const pct = stats.total ? (n / stats.total) * 100 : 0;
+            return (
+              <div
+                key={s.key}
+                className="h-full rounded-full transition-all duration-700"
+                style={n ? { width: `${Math.max(4, pct)}%`, background: s.color } : { minWidth: 12, flex: '0 0 12px', background: '#e2e8f0' }}
+                title={`${s.label}: ${n}`}
+              />
+            );
+          })}
+        </div>
+
+        {/* 4 sleek interactive stage cards */}
+        <div className="mt-3 grid flex-1 grid-cols-2 gap-3">
+          {STAGES.map((s, si) => {
             const n = stats.counts[s.key];
             const pct = stats.total ? Math.round((n / stats.total) * 100) : 0;
             const active = selected === s.key;
+            const spark = [38, 62, 45, 80, 55]; // deterministic bar heights
             return (
               <button
                 key={s.key}
@@ -243,22 +309,51 @@ export function TaskProgressOverview({
                 disabled={!onSelectStage}
                 onClick={() => pickStage(s.key)}
                 className={cn(
-                  'flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-all duration-200',
-                  onSelectStage && 'cursor-pointer hover:border-slate-300 hover:bg-slate-50/80',
-                  active ? 'border-emerald-400 bg-emerald-50/60 ring-1 ring-emerald-300' : 'border-transparent',
+                  'group relative flex flex-col overflow-hidden rounded-xl border bg-white p-3 text-left transition-all duration-200',
+                  onSelectStage && 'cursor-pointer hover:-translate-y-0.5 hover:shadow-md',
+                  active ? 'border-transparent' : 'border-slate-200/80 hover:border-slate-300',
                 )}
+                style={active ? { boxShadow: `inset 0 0 0 1.5px ${s.color}, 0 6px 16px ${s.color}22` } : undefined}
               >
-                <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: s.color, boxShadow: `0 0 6px ${s.color}66` }} />
-                <span className="min-w-0 shrink-0 whitespace-nowrap text-[11px] font-semibold text-slate-600">{s.label}</span>
-                <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-100">
-                  <div className="h-full rounded-full transition-all duration-500"
-                    style={{ width: `${Math.max(n ? 4 : 0, pct)}%`, background: `linear-gradient(90deg, ${s.color}bb, ${s.color})` }} />
-                </div>
-                <span className="w-6 shrink-0 text-right text-[11px] font-bold tabular-nums text-slate-800">{n}</span>
-                <span className="w-9 shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-center text-[9px] font-bold tabular-nums text-slate-500">{pct}%</span>
+                {/* top accent bar */}
+                <span className="absolute inset-x-0 top-0 h-1" style={{ background: `linear-gradient(90deg, ${s.color}cc, ${s.color})` }} />
+                <span className="flex items-center justify-between gap-1">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: s.color, boxShadow: `0 0 5px ${s.color}88` }} />
+                    <span className="truncate text-[10px] font-extrabold uppercase tracking-wide text-slate-500">{s.label}</span>
+                  </span>
+                  <span className="shrink-0 rounded-full px-1.5 py-px text-[9px] font-extrabold tabular-nums" style={{ color: s.color, background: `${s.color}14` }}>{pct}%</span>
+                </span>
+                <span className="mt-2 flex items-end justify-between gap-2">
+                  <span className="text-[22px] font-extrabold leading-none tabular-nums text-slate-800">{n}</span>
+                  <span className="flex h-7 items-end gap-0.5">
+                    {spark.map((h, i) => (
+                      <span key={i} className="w-1 rounded-sm transition-all duration-500" style={{ height: `${h}%`, background: s.color, opacity: n ? 0.35 + (h / 100) * 0.5 : 0.18 }} />
+                    ))}
+                  </span>
+                </span>
+                <span className="mt-1.5 text-[9px] font-bold text-slate-400">{['Ready to start', 'Active work', 'Awaiting client', 'Delivered'][si]}</span>
               </button>
             );
           })}
+        </div>
+
+        {/* Bottom insight footer */}
+        <div className="mt-auto flex items-center justify-between gap-2 border-t border-slate-100 pt-3 text-[10px]">
+          {stats.counts.todo > 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 font-bold text-indigo-600 ring-1 ring-indigo-200">
+              ⚡ {stats.counts.todo} task{stats.counts.todo === 1 ? '' : 's'} ready to start
+            </span>
+          ) : stats.counts.review > 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 font-bold text-violet-600 ring-1 ring-violet-200">
+              👁 {stats.counts.review} awaiting client review
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-bold text-emerald-600 ring-1 ring-emerald-200">✅ All clear</span>
+          )}
+          <span className="shrink-0 font-bold tabular-nums text-slate-500">
+            Completion Rate: {stats.total ? Math.round((stats.counts.done / stats.total) * 100) : 0}%
+          </span>
         </div>
       </div>
 
@@ -282,12 +377,17 @@ export function TaskProgressOverview({
             {[0.33, 0.66].map((f) => (
               <line key={f} x1={PAD} x2={W - PAD} y1={PAD + plotH * f} y2={PAD + plotH * f} stroke="#f1f5f9" strokeWidth="1" />
             ))}
+            {/* daily completion bars (combo with cumulative area) */}
+            {stats.series.map((s, i) => s.delta > 0 && (
+              <rect key={`b${i}`} x={x(i) - 4} y={y(s.value) - (s.delta / Math.max(1, stats.total)) * plotH * 0.9} width="8" height={Math.max(3, (s.delta / Math.max(1, stats.total)) * plotH * 0.9)} rx="2" fill="#34d399" opacity="0.45" />
+            ))}
             <polygon points={area} fill="url(#paceFill)" />
             <polyline points={planPts} fill="none" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="4 4" strokeLinecap="round" />
             <polyline points={line} fill="none" stroke="#059669" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
               style={{ filter: 'drop-shadow(0 0 4px rgba(5,150,105,0.35))' }} />
             {stats.series.map((s, i) => s.delta > 0 && (
-              <circle key={i} cx={x(i)} cy={y(s.value)} r="2.5" fill="#059669" stroke="#fff" strokeWidth="1" />
+              <circle key={i} cx={x(i)} cy={y(s.value)} r="3.5" fill="#059669" stroke="#fff" strokeWidth="1.5"
+                style={{ filter: 'drop-shadow(0 0 4px rgba(16,185,129,0.8))' }} />
             ))}
           </svg>
           {/* X-axis labels live OUTSIDE the plot area — zero overlap guaranteed */}

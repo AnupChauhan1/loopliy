@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import { useEffect, useState } from 'react';
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
@@ -213,6 +213,7 @@ const COLLAPSED = 84;
 
 export function Sidebar({ isMobileSidebarOpen = false, setIsMobileSidebarOpen, collapsed = false, onToggleCollapsed }: SidebarProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const { logout, user, role } = useAuth();
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const navigation = navFor(role, { hrProjects: user?.projectAccessStatus === 'approved' });
@@ -221,6 +222,17 @@ export function Sidebar({ isMobileSidebarOpen = false, setIsMobileSidebarOpen, c
   const mini = collapsed && desktop;
   const { data: stats } = useDashboardNavStats();
   const [activeMeetings, setActiveMeetings] = useState(0);
+
+  // Warm every sidebar route in the background so clicks are instant —
+  // Next.js compiles/caches each route while the user is still on this page.
+  useEffect(() => {
+    const hrefs = [...new Set(navigation.flatMap((s) => s.items.map((i) => i.href)))];
+    const warm = () => hrefs.forEach((h) => router.prefetch(h));
+    // Defer slightly so it never competes with the current page's first paint.
+    const t = setTimeout(warm, 1200);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role]);
 
   useEffect(() => {
     let unsub: (() => void) | undefined;
@@ -338,6 +350,7 @@ export function Sidebar({ isMobileSidebarOpen = false, setIsMobileSidebarOpen, c
                               >
                                 <Link
                                   href={item.href}
+                                  prefetch
                                   onClick={() => setIsMobileSidebarOpen?.(false)}
                                   className={cn(
                                     'group/item relative flex min-h-10 items-center gap-3 rounded-xl py-2.5 text-[13.5px] font-medium transition-colors duration-200',

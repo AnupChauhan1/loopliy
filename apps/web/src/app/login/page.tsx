@@ -39,6 +39,16 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, ms = 15000)
 // set NEXT_PUBLIC_SHOW_LOGIN_HELPER=false to remove it entirely.
 const SHOW_LOGIN_HELPER = process.env.NEXT_PUBLIC_SHOW_LOGIN_HELPER !== 'false';
 
+// Clean role accounts for local/dev workspaces — "Use" fills email + password.
+const ROLE_ACCOUNTS = [
+  { role: 'Super Admin', email: 'admin@epatang.com', password: 'Admin@123' },
+  { role: 'Project Manager', email: 'pm@epatang.com', password: 'Manager@123' },
+  { role: 'Strategist', email: 'strategist@epatang.com', password: 'Strategist@123' },
+  { role: 'HR Manager', email: 'hr@epatang.com', password: 'HR@123' },
+  { role: 'Employee', email: 'employee@epatang.com', password: 'Employee@123' },
+  { role: 'Client', email: 'client@epatang.com', password: 'Client@123' },
+];
+
 export default function LoginPage() {
   const router = useRouter();
   const { login } = useAuth();
@@ -62,7 +72,6 @@ export default function LoginPage() {
   const [extraCreds, setExtraCreds] = useState<{ role: string; email: string; password: string }[]>(() => {
     try { return JSON.parse(localStorage.getItem('looply_extra_creds') || '[]'); } catch { return []; }
   });
-  const [registeredAccounts, setRegisteredAccounts] = useState<{ role: string; email: string; password?: string }[]>([]);
   const [fpEmail, setFpEmail] = useState('');
   const [fpStep, setFpStep] = useState<1 | 2>(1);
   const [fpToken, setFpToken] = useState('');
@@ -159,39 +168,25 @@ export default function LoginPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fbSent, emailProof]);
 
-  // Fetch real registered accounts for the helper card (email + role only)
-  useEffect(() => {
-    if (!SHOW_LOGIN_HELPER) return;
-    let cancelled = false;
-    fetchWithTimeout(`${API_URL}/api/v1/auth/registered-accounts`, {}, 10000)
-      .then(({ ok, data }) => {
-        if (cancelled || !ok || !Array.isArray(data)) return;
-        setRegisteredAccounts(data.map((a: any) => ({ role: a.role ?? 'User', email: a.email })));
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, []);
-
-  // Merge API accounts with locally-registered creds (which include passwords)
-  const allCredentials = (() => {
-    const byEmail = new Map<string, { role: string; email: string; password?: string }>();
-    for (const a of registeredAccounts) byEmail.set(a.email.toLowerCase(), a);
-    for (const c of extraCreds) byEmail.set(c.email.toLowerCase(), c);
-    return [...byEmail.values()];
-  })();
+  // Helper card shows the fixed set of clean role accounts only
+  const allCredentials = SHOW_LOGIN_HELPER ? ROLE_ACCOUNTS : [];
 
   const applyGoogleCred = (cred: any) => {
     setEmailProof(''); // replaced below once token resolves
     void (async () => {
-      const idToken = await cred.user.getIdToken();
-      setEmailProof(idToken);
-      setEmailLocked(true);
-      setGoogleVerified(true);
-      setFbSent(false);
-      setFbMsg('');
-      const email = cred.user.email ?? '';
-      const name = cred.user.displayName ?? '';
-      setSu((s) => ({ ...s, email, fullName: s.fullName || name }));
+      try {
+        const idToken = await cred.user.getIdToken();
+        setEmailProof(idToken);
+        setEmailLocked(true);
+        setGoogleVerified(true);
+        setFbSent(false);
+        setFbMsg('');
+        const email = cred.user.email ?? '';
+        const name = cred.user.displayName ?? '';
+        setSu((s) => ({ ...s, email, fullName: s.fullName || name }));
+      } catch (err: unknown) {
+        setSuErr(await fbError(err, 'Could not verify your Google account. Please try again.'));
+      }
     })();
   };
 
@@ -259,16 +254,20 @@ export default function LoginPage() {
   // Zoho OAuth success → verified email + locked signup fields (signup mode)
   const applyZohoCred = (cred: any) => {
     void (async () => {
-      const idToken = await cred.user.getIdToken();
-      setEmailProof(idToken);
-      setEmailLocked(true);
-      setZohoVerified(true);
-      setGoogleVerified(false);
-      setFbSent(false);
-      setFbMsg('');
-      const email = cred.user.email ?? '';
-      const name = cred.user.displayName ?? '';
-      setSu((s) => ({ ...s, email, fullName: s.fullName || name }));
+      try {
+        const idToken = await cred.user.getIdToken();
+        setEmailProof(idToken);
+        setEmailLocked(true);
+        setZohoVerified(true);
+        setGoogleVerified(false);
+        setFbSent(false);
+        setFbMsg('');
+        const email = cred.user.email ?? '';
+        const name = cred.user.displayName ?? '';
+        setSu((s) => ({ ...s, email, fullName: s.fullName || name }));
+      } catch (err: unknown) {
+        setSuErr(await fbError(err, 'Could not verify your Zoho account. Please try again.'));
+      }
     })();
   };
 
